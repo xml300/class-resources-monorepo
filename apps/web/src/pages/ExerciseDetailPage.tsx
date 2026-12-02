@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
-  ClipboardList,
   ExternalLink,
   RefreshCw,
   RotateCcw,
@@ -452,67 +451,16 @@ export function ExerciseDetailPage() {
         )}
       </StudentSidebar>
 
-      <div>
-        <Link
-          to={`/?day=${exercise.day.dayNumber}#section-challenges`}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Day {exercise.day.dayNumber}
-        </Link>
-      </div>
+      {/* Compact Borderless Header Bar */}
+      <div className="space-y-2 border-b border-zinc-800/80 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <h1 className="break-words text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
+              {exercise.title}
+            </h1>
 
-      {/* Metadata Header */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 sm:p-8">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-800/60 bg-teal-950/70 px-2.5 py-0.5 text-xs font-medium text-teal-300">
-            <ClipboardList className="h-3.5 w-3.5" />
-            Coding Challenges
-          </span>
-          <Link
-            to={`/?day=${exercise.day.dayNumber}`}
-            className="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-0.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:text-emerald-300"
-          >
-            Day {exercise.day.dayNumber}: {exercise.day.title}
-          </Link>
-        </div>
-
-        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
-          {exercise.title}
-        </h1>
-        {exercise.description && (
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-zinc-300">
-            {exercise.description}
-          </p>
-        )}
-
-        {exercise.url && (
-          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-4">
-            <a
-              href={exercise.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Open Source Document
-            </a>
-          </div>
-        )}
-      </div>
-
-      {/* Exercise Content */}
-      <div
-        ref={sheetRef}
-        className="scroll-mt-20 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:p-6"
-      >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-              Challenge Workspace
-            </h2>
             {activeSection && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-800/80 px-2.5 py-0.5 text-xs font-medium text-zinc-200">
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-800/80 px-2.5 py-0.5 text-xs font-medium text-zinc-200">
                 {activeSection.isOverview ? (
                   <>
                     <BookOpen className="h-3 w-3 text-teal-400" />
@@ -520,7 +468,7 @@ export function ExerciseDetailPage() {
                   </>
                 ) : (
                   <>
-                    Challenge {activeExerciseNumber} of {Math.max(1, totalItems)}
+                    Challenge {activeExerciseNumber} / {Math.max(1, totalItems)}
                     {isActiveCompleted && (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                     )}
@@ -530,182 +478,128 @@ export function ExerciseDetailPage() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {sections.length > 1 && (
+              <div className="inline-flex overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/80">
+                <button
+                  type="button"
+                  onClick={() => goToSlide(activeSlideIndex - 1)}
+                  disabled={!prevSection}
+                  title={prevSection ? `Previous: ${prevSection.title}` : "First"}
+                  aria-label="Previous challenge"
+                  className="flex h-8 w-8 items-center justify-center text-zinc-300 transition hover:bg-zinc-800 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => goToSlide(activeSlideIndex + 1)}
+                  disabled={!nextSection}
+                  title={nextSection ? `Next: ${nextSection.title}` : "Last"}
+                  aria-label="Next challenge"
+                  className="flex h-8 w-8 items-center justify-center border-l border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {activeSection &&
+              !activeSection.isOverview &&
+              (isActiveCompleted ? (
+                <button
+                  type="button"
+                  onClick={() => toggleItem(activeSection.id)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/60 px-2.5 text-xs font-medium text-emerald-300 transition hover:border-emerald-600 hover:bg-emerald-950"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Completed
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCompleteAndNext}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-800 px-2.5 text-xs font-medium text-emerald-50 transition hover:bg-emerald-700"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {nextSection ? "Complete & Next" : "Mark Complete"}
+                </button>
+              ))}
+
             <button
               type="button"
               onClick={() => void handleRefresh()}
               disabled={refreshing}
               title="Refresh exercise content"
               aria-label="Refresh exercise content"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:bg-emerald-950/60 hover:text-emerald-200 disabled:opacity-50"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-400 transition hover:border-emerald-700/70 hover:text-emerald-300 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
               />
-              Refresh
             </button>
+
+            {exercise.url && (
+              <a
+                href={exercise.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open source document"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-300"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Source</span>
+              </a>
+            )}
           </div>
         </div>
 
-        {/* Top Stepper Bar */}
-        {sections.length > 1 && (
-          <div className="mb-5 flex items-center gap-3 rounded-xl border border-zinc-800/90 bg-zinc-950/60 px-3 py-2.5">
-            <button
-              type="button"
-              onClick={() => goToSlide(activeSlideIndex - 1)}
-              disabled={!prevSection}
-              aria-label="Previous slide"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              {sections.map((section, idx) => {
-                const isCurrent = idx === activeSlideIndex;
-                const isDone =
-                  !section.isOverview && completedIds.includes(section.id);
-                return (
-                  <button
-                    key={section.id}
-                    type="button"
-                    onClick={() => goToSlide(idx)}
-                    title={section.title}
-                    aria-label={`Go to ${section.title}`}
-                    aria-current={isCurrent ? "step" : undefined}
-                    className={`h-2 flex-1 rounded-full transition-all ${
-                      isCurrent
-                        ? "bg-emerald-400 ring-2 ring-emerald-400/30"
-                        : isDone
-                          ? "bg-emerald-700/80 hover:bg-emerald-600"
-                          : "bg-zinc-800 hover:bg-zinc-700"
-                    }`}
-                  />
-                );
-              })}
-            </div>
-
-            <span className="shrink-0 text-xs font-medium text-zinc-400 tabular-nums">
-              {activeSlideIndex + 1} / {sections.length}
-            </span>
-
-            <button
-              type="button"
-              onClick={() => goToSlide(activeSlideIndex + 1)}
-              disabled={!nextSection}
-              aria-label="Next slide"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+        {exercise.description && (
+          <p className="max-w-3xl text-xs leading-relaxed text-zinc-400 sm:text-sm">
+            {exercise.description}
+          </p>
         )}
+      </div>
 
+      {/* Direct Workspace / Overview */}
+      <div ref={sheetRef} className="scroll-mt-20">
         {markdownBody && activeSection ? (
-            <div>
-              <div
-                key={activeSection.id}
-                className={`min-h-[14rem] ${slideAnimationClass}`}
-              >
-                {activeSection.isOverview ? (
-                  <MarkdownContent content={activeSection.content} />
-                ) : (
-                  <ChallengeWorkspace
-                    resourceId={exercise.id}
-                    sectionId={activeSection.id}
-                    title={activeSection.title}
-                    markdown={activeSection.content}
-                    isCompleted={isActiveCompleted}
-                    onPassed={() => markComplete(activeSection.id)}
-                  />
+          <div key={activeSection.id} className={slideAnimationClass}>
+            {activeSection.isOverview ? (
+              <div className="space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8">
+                <MarkdownContent content={activeSection.content} />
+                {nextSection && (
+                  <div className="flex justify-end border-t border-zinc-800 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => goToSlide(activeSlideIndex + 1)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-600"
+                    >
+                      Start {nextSection.title}
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
-
-              {/* Bottom Side-to-Side Navigation Footer */}
-              <div className="mt-8 border-t border-zinc-800 pt-5">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  {/* Previous Button */}
-                  <div className="sm:w-1/3">
-                    {prevSection ? (
-                      <button
-                        type="button"
-                        onClick={() => goToSlide(activeSlideIndex - 1)}
-                        className="group flex w-full items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5 text-left transition hover:border-emerald-700/70 hover:bg-zinc-900"
-                      >
-                        <ChevronLeft className="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:-translate-x-0.5 group-hover:text-emerald-300" />
-                        <div className="min-w-0">
-                          <p className="text-[11px] text-zinc-500">Previous</p>
-                          <p className="truncate text-xs font-medium text-zinc-200 group-hover:text-emerald-200">
-                            {prevSection.title}
-                          </p>
-                        </div>
-                      </button>
-                    ) : (
-                      <div />
-                    )}
-                  </div>
-
-                  {/* Center Complete / Complete & Next Action */}
-                  <div className="flex justify-center sm:w-1/3">
-                    {!activeSection.isOverview &&
-                      (isActiveCompleted ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleItem(activeSection.id)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-700/70 bg-emerald-950/60 px-4 py-2 text-xs font-semibold text-emerald-300 transition hover:border-emerald-600 hover:bg-emerald-950"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          Completed
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleCompleteAndNext}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 px-4 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-700"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          {nextSection ? "Complete & Next" : "Mark Complete"}
-                          {nextSection && (
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      ))}
-                  </div>
-
-                  {/* Next Button */}
-                  <div className="sm:w-1/3">
-                    {nextSection ? (
-                      <button
-                        type="button"
-                        onClick={() => goToSlide(activeSlideIndex + 1)}
-                        className="group flex w-full items-center justify-end gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5 text-right transition hover:border-emerald-700/70 hover:bg-zinc-900"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-[11px] text-zinc-500">
-                            {activeSection.isOverview
-                              ? "Start Exercises"
-                              : "Next"}
-                          </p>
-                          <p className="truncate text-xs font-medium text-zinc-200 group-hover:text-emerald-200">
-                            {nextSection.title}
-                          </p>
-                        </div>
-                        <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-300" />
-                      </button>
-                    ) : (
-                      <div />
-                    )}
-                  </div>
-                </div>
-
-                <p className="mt-3 hidden text-center text-[11px] text-zinc-500 sm:block">
-                  Use <kbd className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">←</kbd>{" "}
-                  <kbd className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">→</kbd> arrow keys to navigate
-                </p>
-              </div>
-            </div>
+            ) : (
+              <ChallengeWorkspace
+                resourceId={exercise.id}
+                sectionId={activeSection.id}
+                title={activeSection.title}
+                markdown={activeSection.content}
+                isCompleted={isActiveCompleted}
+                onPassed={() => markComplete(activeSection.id)}
+                onNextChallenge={
+                  nextSection
+                    ? () => goToSlide(activeSlideIndex + 1)
+                    : undefined
+                }
+                nextChallengeTitle={nextSection?.title}
+              />
+            )}
+          </div>
         ) : (
-          <p className="text-sm text-zinc-500 italic">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 text-sm text-zinc-500 italic">
             No inline exercise content available.{" "}
             {exercise.url ? (
               <a
@@ -717,7 +611,7 @@ export function ExerciseDetailPage() {
                 Open external link
               </a>
             ) : null}
-          </p>
+          </div>
         )}
       </div>
     </div>

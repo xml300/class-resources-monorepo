@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronRight,
   Eye,
   FileCode2,
   FlaskConical,
   Loader2,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   RotateCcw,
   Sparkles,
@@ -34,6 +37,8 @@ interface ChallengeWorkspaceProps {
   markdown: string;
   isCompleted: boolean;
   onPassed: () => void;
+  onNextChallenge?: () => void;
+  nextChallengeTitle?: string;
 }
 
 type LeftTab = "instructions" | "tests" | "solution";
@@ -73,6 +78,8 @@ export function ChallengeWorkspace({
   markdown,
   isCompleted,
   onPassed,
+  onNextChallenge,
+  nextChallengeTitle,
 }: ChallengeWorkspaceProps) {
   const parsed = useMemo(
     () => parseChallengeFromMarkdown(markdown, title),
@@ -85,6 +92,8 @@ export function ChallengeWorkspace({
   const [activeEditorTab, setActiveEditorTab] = useState<string>(
     parsed.entryFilename
   );
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [cliArgs, setCliArgs] = useState<string>(parsed.defaultArgs);
   const [showArgsInput, setShowArgsInput] = useState<boolean>(
     Boolean(parsed.defaultArgs)
@@ -110,6 +119,7 @@ export function ChallengeWorkspace({
     const saved = readDraft(resourceId, sectionId);
     setCode(saved ?? parsed.starterCode);
     setActiveEditorTab(parsed.entryFilename);
+    setConfirmReset(false);
     setCliArgs(parsed.defaultArgs);
     setShowArgsInput(Boolean(parsed.defaultArgs));
     setLeftTab("instructions");
@@ -236,52 +246,65 @@ export function ChallengeWorkspace({
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
       {/* LEFT PANE: Prompt, Sample Tests, Solution */}
-      <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:max-h-[760px]">
-        {/* Left Tabs */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setLeftTab("instructions")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              leftTab === "instructions"
-                ? "bg-zinc-800 text-zinc-100"
-                : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
-            Instructions
-          </button>
+      {!leftCollapsed && (
+        <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]">
+          {/* Left Tabs */}
+          <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setLeftTab("instructions")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  leftTab === "instructions"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
+                Instructions
+              </button>
 
-          {parsed.sampleTests && (
+              {parsed.sampleTests && (
+                <button
+                  type="button"
+                  onClick={() => setLeftTab("tests")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    leftTab === "tests"
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
+                  Sample Tests
+                </button>
+              )}
+
+              {parsed.solutionCode && (
+                <button
+                  type="button"
+                  onClick={() => setLeftTab("solution")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    leftTab === "solution"
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-purple-400" />
+                  Solution
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => setLeftTab("tests")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                leftTab === "tests"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
+              onClick={() => setLeftCollapsed(true)}
+              title="Collapse instructions pane"
+              aria-label="Collapse instructions pane"
+              className="hidden rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 xl:inline-flex"
             >
-              <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
-              Sample Tests
+              <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
-          )}
-
-          {parsed.solutionCode && (
-            <button
-              type="button"
-              onClick={() => setLeftTab("solution")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                leftTab === "solution"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-              Solution
-            </button>
-          )}
-        </div>
+          </div>
 
         {/* Left Content */}
         <div className="flex-1 overflow-y-auto p-5">
@@ -339,10 +362,15 @@ export function ChallengeWorkspace({
             </div>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
       {/* RIGHT PANE: VS Code File Tabs + CodeMirror Editor + Runner Toolbar + Output */}
-      <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:col-span-7 xl:max-h-[760px]">
+      <div
+        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
+          leftCollapsed ? "xl:col-span-12" : "xl:col-span-7"
+        }`}
+      >
         {/* VS Code–style File Tab Strip */}
         <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2.5">
           <div
@@ -350,6 +378,18 @@ export function ChallengeWorkspace({
             aria-label="Workspace files"
             className="flex h-full min-w-0 flex-1 items-center overflow-x-auto"
           >
+            {leftCollapsed && (
+              <button
+                type="button"
+                onClick={() => setLeftCollapsed(false)}
+                title="Show instructions pane"
+                aria-label="Show instructions pane"
+                className="flex h-full shrink-0 items-center border-r border-zinc-800/90 px-2.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             {/* Primary editable entry file tab */}
             <button
               type="button"
@@ -432,18 +472,39 @@ export function ChallengeWorkspace({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {!isViewingReadOnlyFile && (
-              <button
-                type="button"
-                onClick={handleResetCode}
-                disabled={isBusy}
-                title="Reset editor to starter code"
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reset
-              </button>
-            )}
+            {!isViewingReadOnlyFile &&
+              (confirmReset ? (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleResetCode();
+                      setConfirmReset(false);
+                    }}
+                    className="rounded-md bg-red-900/80 px-2 py-1 text-xs font-medium text-red-100 transition hover:bg-red-800"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 transition hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  disabled={isBusy}
+                  title="Reset editor to starter code"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset
+                </button>
+              ))}
 
             <button
               type="button"
@@ -612,9 +673,23 @@ export function ChallengeWorkspace({
                 )}
 
                 {result.mode === "attempt" && result.passed && (
-                  <div className="flex items-center gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/40 px-3 py-2 font-sans text-xs font-medium text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    All tests passed! Exercise marked as complete.
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/40 px-3 py-2 font-sans text-xs font-medium text-emerald-300">
+                    <span className="inline-flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      All tests passed! Exercise marked as complete.
+                    </span>
+                    {onNextChallenge && (
+                      <button
+                        type="button"
+                        onClick={onNextChallenge}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-600"
+                      >
+                        {nextChallengeTitle
+                          ? `Next: ${nextChallengeTitle}`
+                          : "Next Challenge"}
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 )}
 
