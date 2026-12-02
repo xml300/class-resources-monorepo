@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -15,17 +15,6 @@ import {
   defaultHighlightStyle,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { html } from "@codemirror/lang-html";
-import { css } from "@codemirror/lang-css";
-import { sql } from "@codemirror/lang-sql";
-import { python } from "@codemirror/lang-python";
-import { markdown } from "@codemirror/lang-markdown";
-import { yaml } from "@codemirror/lang-yaml";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
-import { diff } from "@codemirror/legacy-modes/mode/diff";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { CodeLanguage } from "@repo/shared";
 
@@ -43,40 +32,96 @@ interface CodeMirrorEditorProps {
   className?: string;
 }
 
-function getLanguageExtension(language: EditorLanguage): Extension[] {
+const languageCache = new Map<EditorLanguage, Extension[]>();
+
+async function loadLanguageExtension(
+  language: EditorLanguage
+): Promise<Extension[]> {
+  const cached = languageCache.get(language);
+  if (cached) return cached;
+
+  let ext: Extension[];
   switch (language) {
-    case "javascript":
-      return [javascript()];
-    case "typescript":
-      return [javascript({ typescript: true })];
-    case "jsx":
-      return [javascript({ jsx: true })];
-    case "tsx":
-      return [javascript({ typescript: true, jsx: true })];
-    case "json":
-      return [json()];
-    case "html":
-      return [html()];
-    case "css":
-      return [css()];
-    case "sql":
-      return [sql()];
-    case "python":
-      return [python()];
-    case "markdown":
-      return [markdown()];
-    case "yaml":
-      return [yaml()];
-    case "bash":
-      return [StreamLanguage.define(shell)];
-    case "dockerfile":
-      return [StreamLanguage.define(dockerFile)];
-    case "diff":
-      return [StreamLanguage.define(diff)];
+    case "javascript": {
+      const { javascript } = await import("@codemirror/lang-javascript");
+      ext = [javascript()];
+      break;
+    }
+    case "typescript": {
+      const { javascript } = await import("@codemirror/lang-javascript");
+      ext = [javascript({ typescript: true })];
+      break;
+    }
+    case "jsx": {
+      const { javascript } = await import("@codemirror/lang-javascript");
+      ext = [javascript({ jsx: true })];
+      break;
+    }
+    case "tsx": {
+      const { javascript } = await import("@codemirror/lang-javascript");
+      ext = [javascript({ typescript: true, jsx: true })];
+      break;
+    }
+    case "json": {
+      const { json } = await import("@codemirror/lang-json");
+      ext = [json()];
+      break;
+    }
+    case "html": {
+      const { html } = await import("@codemirror/lang-html");
+      ext = [html()];
+      break;
+    }
+    case "css": {
+      const { css } = await import("@codemirror/lang-css");
+      ext = [css()];
+      break;
+    }
+    case "sql": {
+      const { sql } = await import("@codemirror/lang-sql");
+      ext = [sql()];
+      break;
+    }
+    case "python": {
+      const { python } = await import("@codemirror/lang-python");
+      ext = [python()];
+      break;
+    }
+    case "markdown": {
+      const { markdown } = await import("@codemirror/lang-markdown");
+      ext = [markdown()];
+      break;
+    }
+    case "yaml": {
+      const { yaml } = await import("@codemirror/lang-yaml");
+      ext = [yaml()];
+      break;
+    }
+    case "bash": {
+      const { shell } = await import("@codemirror/legacy-modes/mode/shell");
+      ext = [StreamLanguage.define(shell)];
+      break;
+    }
+    case "dockerfile": {
+      const { dockerFile } = await import(
+        "@codemirror/legacy-modes/mode/dockerfile"
+      );
+      ext = [StreamLanguage.define(dockerFile)];
+      break;
+    }
+    case "diff": {
+      const { diff } = await import("@codemirror/legacy-modes/mode/diff");
+      ext = [StreamLanguage.define(diff)];
+      break;
+    }
     case "plaintext":
     default:
-      return [];
+      ext = [];
+      break;
   }
+
+  languageCache.set(language, ext);
+  return ext;
 }
 
 const vscodeDarkTheme = EditorView.theme(
@@ -170,6 +215,7 @@ export function CodeMirrorEditor({
 }: CodeMirrorEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const langCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onRunRef = useRef(onRun);
 
@@ -180,7 +226,8 @@ export function CodeMirrorEditor({
     const container = containerRef.current;
     if (!container) return;
 
-    const langExt = getLanguageExtension(language);
+    const initialLangExt = languageCache.get(language) ?? [];
+    const langCompartment = langCompartmentRef.current;
 
     const extensions: Extension[] = readOnly
       ? [
@@ -189,7 +236,7 @@ export function CodeMirrorEditor({
           drawSelection(),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           bracketMatching(),
-          ...langExt,
+          langCompartment.of(initialLangExt),
           oneDark,
           vscodeDarkTheme,
           readOnlyTheme,
@@ -200,7 +247,7 @@ export function CodeMirrorEditor({
         ]
       : [
           basicSetup,
-          ...langExt,
+          langCompartment.of(initialLangExt),
           oneDark,
           vscodeDarkTheme,
           ...(autoHeight ? [autoHeightTheme] : []),
@@ -239,8 +286,22 @@ export function CodeMirrorEditor({
       view.destroy();
       viewRef.current = null;
     };
-    // Recreate editor only when structural config changes
+    // Recreate editor only when structural mode changes (language reconfigures dynamically via Compartment)
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readOnly, wrapLines, showLineNumbers, autoHeight]);
+
+  // Dynamically load and reconfigure language grammar without recreating EditorView
+  useEffect(() => {
+    let active = true;
+    void loadLanguageExtension(language).then((ext) => {
+      if (!active || !viewRef.current) return;
+      viewRef.current.dispatch({
+        effects: langCompartmentRef.current.reconfigure(ext),
+      });
+    });
+    return () => {
+      active = false;
+    };
   }, [language, readOnly, wrapLines, showLineNumbers, autoHeight]);
 
   // Sync external value updates (e.g., switching challenges, tabs, or clicking Reset)

@@ -35,7 +35,7 @@ import {
 } from "@repo/shared";
 import { useDays } from "../context/DaysContext";
 import { ResourceBadge } from "../components/ResourceBadge";
-import { extractExerciseHeadings } from "../components/MarkdownContent";
+import { extractExerciseHeadings } from "../lib/markdownUtils";
 import {
   StudentSidebar,
   useStudentSidebar,
