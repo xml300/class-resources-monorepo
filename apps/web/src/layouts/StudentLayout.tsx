@@ -111,7 +111,7 @@ export function StudentLayout() {
     <StudentLayoutContext.Provider
       value={{ portalTarget, closeSidebar, collapseDesktopSidebar }}
     >
-      <div className="relative flex min-h-[calc(100vh-4rem)] flex-col lg:flex-row">
+      <div className="relative flex min-h-[calc(100vh-4rem)] w-full max-w-full flex-col lg:flex-row">
         {/* Mobile / Tablet Backdrop */}
         {sidebarOpen && (
           <div
@@ -123,7 +123,7 @@ export function StudentLayout() {
         {/* Shared Left Sidebar */}
         <aside
           aria-hidden={desktopCollapsed ? undefined : false}
-          className={`fixed inset-y-0 left-0 z-40 w-72 shrink-0 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950 p-4 transition-all duration-200 ease-out lg:static lg:z-auto lg:translate-x-0 lg:bg-zinc-900/40 ${
+          className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] shrink-0 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950 p-4 transition-all duration-200 ease-out lg:static lg:z-auto lg:max-w-none lg:translate-x-0 lg:bg-zinc-900/40 ${
             sidebarOpen ? "translate-x-0" : "-translate-x-full"
           } ${
             desktopCollapsed
@@ -140,7 +140,7 @@ export function StudentLayout() {
         </aside>
 
         {/* Shared Fluid Main Content */}
-        <div className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
+        <div className="min-w-0 max-w-full flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
           <div className="w-full space-y-6">
             <div
               className={`flex flex-wrap items-center gap-2.5 ${

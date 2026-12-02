@@ -4,9 +4,12 @@
   --font-sans: "Google Sans", "Google Sans Text", ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
-html {
+html,
+body {
   font-family: var(--font-sans);
   color-scheme: dark;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 @keyframes exercise-slide-from-right {

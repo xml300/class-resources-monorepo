@@ -86,11 +86,14 @@ const vscodeDarkTheme = EditorView.theme(
       color: "#d4d4d8",
       fontSize: "13px",
       height: "100%",
+      maxWidth: "100%",
     },
     ".cm-scroller": {
       fontFamily:
         'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
       lineHeight: "1.6",
+      overflowX: "auto",
+      maxWidth: "100%",
     },
     ".cm-content": {
       padding: "10px 0",
@@ -255,7 +258,7 @@ export function CodeMirrorEditor({
   return (
     <div
       ref={containerRef}
-      className={`overflow-hidden bg-[#111216] ${className}`}
+      className={`min-w-0 w-full max-w-full overflow-hidden bg-[#111216] ${className}`}
     />
   );
 }

@@ -926,7 +926,7 @@ export function ProjectWorkspace({
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
       {/* LEFT PANE: Brief + File Explorer */}
       {!leftCollapsed && (
-        <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/80 xl:col-span-4 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]">
+        <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/80 xl:col-span-4 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]">
           <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
             <div className="flex items-center gap-1">
               <button
@@ -1129,7 +1129,7 @@ export function ProjectWorkspace({
 
       {/* RIGHT PANE: Multi-Tab VS Code Editor + Command Runner + Output */}
       <div
-        className={`flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
+        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
           leftCollapsed ? "xl:col-span-12" : "xl:col-span-8"
         }`}
       >

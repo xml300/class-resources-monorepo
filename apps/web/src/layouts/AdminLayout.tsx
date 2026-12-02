@@ -80,7 +80,7 @@ export function AdminLayout() {
   );
 
   return (
-    <div className="relative flex min-h-[calc(100vh-4rem)] flex-col lg:flex-row">
+    <div className="relative flex min-h-[calc(100vh-4rem)] w-full max-w-full flex-col lg:flex-row">
       {/* Mobile Backdrop */}
       {mobileOpen && (
         <div
@@ -91,7 +91,7 @@ export function AdminLayout() {
 
       {/* Persistent Left Admin Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950 p-4 transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 lg:bg-zinc-900/40 ${
+        className={`fixed inset-y-0 left-0 z-40 w-60 max-w-[85vw] shrink-0 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950 p-4 transition-transform duration-200 lg:static lg:z-auto lg:max-w-none lg:translate-x-0 lg:bg-zinc-900/40 ${
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -112,7 +112,7 @@ export function AdminLayout() {
       </aside>
 
       {/* Main Content */}
-      <div className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
+      <div className="min-w-0 max-w-full flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
         <div className="mb-4 lg:hidden">
           <button
             type="button"

@@ -671,9 +671,11 @@ export function AdminDayResourcesPage() {
                           href={res.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:underline"
+                          className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-emerald-400 hover:underline"
                         >
-                          <span className="max-w-md truncate">{res.url}</span>
+                          <span className="min-w-0 max-w-full truncate sm:max-w-md">
+                            {res.url}
+                          </span>
                           <ExternalLink className="h-3 w-3 shrink-0" />
                         </a>
                       ) : res.content ? (

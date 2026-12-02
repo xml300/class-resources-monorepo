@@ -72,9 +72,9 @@ export function App() {
     <BrowserRouter>
       <AuthProvider>
         <DaysProvider>
-          <div className="min-h-screen bg-zinc-950 text-zinc-100">
+          <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100">
             <Navbar />
-            <main>
+            <main className="w-full max-w-full">
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                   <Route element={<StudentLayout />}>

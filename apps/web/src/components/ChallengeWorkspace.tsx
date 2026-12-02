@@ -236,7 +236,7 @@ export function ChallengeWorkspace({
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
       {/* LEFT PANE: Prompt, Sample Tests, Solution */}
-      <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:max-h-[760px]">
+      <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:max-h-[760px]">
         {/* Left Tabs */}
         <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2">
           <button
@@ -342,7 +342,7 @@ export function ChallengeWorkspace({
       </div>
 
       {/* RIGHT PANE: VS Code File Tabs + CodeMirror Editor + Runner Toolbar + Output */}
-      <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:col-span-7 xl:max-h-[760px]">
+      <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:col-span-7 xl:max-h-[760px]">
         {/* VS Code–style File Tab Strip */}
         <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2.5">
           <div
