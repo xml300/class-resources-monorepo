@@ -143,8 +143,10 @@ export function inferCodeLanguage(
   explicitLanguage?: string | null
 ): CodeLanguage | null {
   const normalizedExplicit = normalizeCodeLanguage(explicitLanguage);
-  if (normalizedExplicit) return normalizedExplicit;
-  if (!filenameOrUrl) return null;
+  if (normalizedExplicit && normalizedExplicit !== "plaintext") {
+    return normalizedExplicit;
+  }
+  if (!filenameOrUrl) return normalizedExplicit;
 
   const cleanPath = filenameOrUrl.split("?")[0].split("#")[0];
   const base = cleanPath.split("/").pop()?.toLowerCase() ?? "";
@@ -152,9 +154,9 @@ export function inferCodeLanguage(
     return "dockerfile";
   }
   const dotIdx = base.lastIndexOf(".");
-  if (dotIdx === -1) return null;
+  if (dotIdx === -1) return normalizedExplicit;
   const ext = base.slice(dotIdx + 1);
-  return LANGUAGE_ALIAS_MAP[ext] ?? null;
+  return LANGUAGE_ALIAS_MAP[ext] ?? normalizedExplicit;
 }
 
 export const resourceFileInputSchema = z.object({

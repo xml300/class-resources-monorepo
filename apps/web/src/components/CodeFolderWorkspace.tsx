@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   inferCodeLanguage,
+  type CodeLanguage,
   type ResourceFileDTO,
   type ResourceWithDayDTO,
 } from "@repo/shared";
@@ -122,14 +123,8 @@ function pickInitialFile(files: ResourceFileDTO[]): string {
 function mapToEditorLanguage(
   path: string,
   explicitLang?: string | null
-): "javascript" | "typescript" | "jsx" | "tsx" | "json" | "plaintext" {
-  const inferred = inferCodeLanguage(path, explicitLang);
-  if (inferred === "typescript") return "typescript";
-  if (inferred === "javascript") return "javascript";
-  if (inferred === "tsx") return "tsx";
-  if (inferred === "jsx") return "jsx";
-  if (inferred === "json") return "json";
-  return "plaintext";
+): CodeLanguage {
+  return inferCodeLanguage(path, explicitLang) ?? "plaintext";
 }
 
 function buildGithubFolderLink(resource: ResourceWithDayDTO): string | null {
