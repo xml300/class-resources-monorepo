@@ -446,15 +446,10 @@ export function ChallengeWorkspace({
           </span>
         </div>
 
-        {/* Runner Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#14151a] px-3 py-1.5">
-          <div className="flex items-center gap-2">
-            {isViewingReadOnlyFile ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
-                <Lock className="h-3 w-3 text-zinc-500" />
-                Read-only workspace file
-              </span>
-            ) : (
+        {/* Runner Action Toolbar (only shown on the editable entry file) */}
+        {!isViewingReadOnlyFile && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#14151a] px-3 py-1.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowArgsInput((prev) => !prev)}
@@ -468,12 +463,10 @@ export function ChallengeWorkspace({
                 <Terminal className="h-3 w-3" />
                 Args
               </button>
-            )}
-          </div>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!isViewingReadOnlyFile &&
-              (confirmReset ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmReset ? (
                 <div className="inline-flex items-center gap-1">
                   <button
                     type="button"
@@ -504,44 +497,45 @@ export function ChallengeWorkspace({
                   <RotateCcw className="h-3 w-3" />
                   Reset
                 </button>
-              ))}
+              )}
 
-            <button
-              type="button"
-              onClick={() => void execute("run")}
-              disabled={isBusy || !wcSupport.supported}
-              title="Run with node (Ctrl/Cmd + Enter when no tests)"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5 text-emerald-400" />
-              Run
-            </button>
-
-            {parsed.sampleTests && (
               <button
                 type="button"
-                onClick={() => void execute("sample-test")}
+                onClick={() => void execute("run")}
                 disabled={isBusy || !wcSupport.supported}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/70 bg-sky-950/80 px-2.5 py-1 text-xs font-semibold text-sky-200 transition hover:bg-sky-900/80 disabled:opacity-50"
+                title="Run with node (Ctrl/Cmd + Enter when no tests)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-50"
               >
-                <FlaskConical className="h-3.5 w-3.5" />
-                Test
+                <Play className="h-3.5 w-3.5 text-emerald-400" />
+                Run
               </button>
-            )}
 
-            {hasTests && (
-              <button
-                type="button"
-                onClick={() => void execute("attempt")}
-                disabled={isBusy || !wcSupport.supported}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-600 disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Attempt
-              </button>
-            )}
+              {parsed.sampleTests && (
+                <button
+                  type="button"
+                  onClick={() => void execute("sample-test")}
+                  disabled={isBusy || !wcSupport.supported}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/70 bg-sky-950/80 px-2.5 py-1 text-xs font-semibold text-sky-200 transition hover:bg-sky-900/80 disabled:opacity-50"
+                >
+                  <FlaskConical className="h-3.5 w-3.5" />
+                  Test
+                </button>
+              )}
+
+              {hasTests && (
+                <button
+                  type="button"
+                  onClick={() => void execute("attempt")}
+                  disabled={isBusy || !wcSupport.supported}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-600 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Attempt
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Optional CLI Args Row */}
         {showArgsInput && !isViewingReadOnlyFile && (
