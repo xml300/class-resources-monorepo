@@ -1,14 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   Clock,
-  Eye,
-  EyeOff,
   Pencil,
   Plus,
   Rocket,
   Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import {
   getPublishStatus,
@@ -24,6 +21,16 @@ import {
   PublishControl,
   PublishStatusBadge,
 } from "../components/PublishControl";
+import {
+  AdminAlert,
+  AdminButton,
+  AdminModal,
+  ConfirmDialog,
+  adminInputClass,
+  adminLabelClass,
+  adminSelectClass,
+  adminTextareaClass,
+} from "../components/admin/AdminUI";
 
 interface ProjectFormState {
   title: string;
@@ -43,6 +50,8 @@ interface ProjectFormState {
   order: number;
   publishedAt: string | null;
 }
+
+type ModalTab = "details" | "brief" | "links";
 
 const emptyForm = (nextOrder: number): ProjectFormState => ({
   title: "",
@@ -70,11 +79,17 @@ export function AdminProjectsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<ModalTab>("details");
   const [editing, setEditing] = useState<MiniProjectDTO | null>(null);
   const [form, setForm] = useState<ProjectFormState>(() => emptyForm(1));
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deletingProject, setDeletingProject] =
+    useState<MiniProjectDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadData = async () => {
     try {
@@ -102,6 +117,7 @@ export function AdminProjectsPage() {
     const nextOrder =
       projects.length > 0 ? Math.max(...projects.map((p) => p.order)) + 1 : 1;
     setEditing(null);
+    setModalTab("details");
     setForm(emptyForm(nextOrder));
     setFormError(null);
     setModalOpen(true);
@@ -109,6 +125,7 @@ export function AdminProjectsPage() {
 
   const openEditModal = (project: MiniProjectDTO) => {
     setEditing(project);
+    setModalTab("details");
     setForm({
       title: project.title,
       summary: project.summary ?? "",
@@ -181,6 +198,11 @@ export function AdminProjectsPage() {
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    if (!form.title.trim()) {
+      setModalTab("details");
+      setFormError("Project title is required.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -234,6 +256,7 @@ export function AdminProjectsPage() {
   };
 
   const handleTogglePublish = async (project: MiniProjectDTO) => {
+    setTogglingId(project.id);
     try {
       const isLive = getPublishStatus(project.publishedAt) === "published";
       await api.updateMiniProject(project.id, {
@@ -242,48 +265,50 @@ export function AdminProjectsPage() {
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update status");
+    } finally {
+      setTogglingId(null);
     }
   };
 
-  const handleDelete = async (project: MiniProjectDTO) => {
-    if (!window.confirm(`Delete mini project "${project.title}"?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deletingProject) return;
+    setDeleting(true);
     try {
-      await api.deleteMiniProject(project.id);
+      await api.deleteMiniProject(deletingProject.id);
+      setDeletingProject(null);
       await loadData();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to delete mini project"
       );
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
-    <div>
-
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Compact Borderless Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/80 pb-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-100">
-            Admin: Mini Projects
+          <h1 className="text-xl font-bold tracking-tight text-zinc-100 sm:text-2xl">
+            Mini Projects
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Create standalone hands-on projects with starter links, markdown
-            briefs, milestones, and scheduled publishing.
+          <p className="mt-0.5 text-xs text-zinc-400 sm:text-sm">
+            Create hands-on projects with markdown briefs, milestones, and
+            scheduled publishing.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-50 hover:bg-emerald-700"
-        >
+        <AdminButton variant="primary" onClick={openCreateModal}>
           <Plus className="h-4 w-4" />
           Add Mini Project
-        </button>
+        </AdminButton>
       </div>
 
       {error && (
-        <div className="mb-4 rounded-lg border border-red-900/60 bg-red-950/50 px-4 py-3 text-sm text-red-300">
+        <AdminAlert tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </AdminAlert>
       )}
 
       {loading ? (
@@ -301,92 +326,76 @@ export function AdminProjectsPage() {
           </p>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/80">
-          <div className="divide-y divide-zinc-800">
+        <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
+          <div className="divide-y divide-zinc-800/90">
             {projects.map((project) => (
               <div
                 key={project.id}
-                className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center"
+                className="flex flex-col justify-between gap-3 px-5 py-4 transition hover:bg-zinc-900 sm:flex-row sm:items-center"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-200">
                       {PROJECT_DIFFICULTY_LABELS[project.difficulty]}
                     </span>
-                    <PublishStatusBadge publishedAt={project.publishedAt} />
                     {project.day && (
                       <span className="rounded-md border border-emerald-800/60 bg-emerald-950/70 px-2 py-0.5 text-xs font-medium text-emerald-300">
                         Day {project.day.dayNumber}
                       </span>
                     )}
+                    <h2 className="truncate text-base font-semibold text-zinc-100">
+                      {project.title}
+                    </h2>
+                  </div>
+
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-zinc-500">
                     {project.estimatedMinutes && (
-                      <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
-                        <Clock className="h-3.5 w-3.5" />~
-                        {project.estimatedMinutes}m
+                      <span className="inline-flex items-center gap-1 text-zinc-400">
+                        <Clock className="h-3 w-3" />~{project.estimatedMinutes}{" "}
+                        min
                       </span>
                     )}
-                    <span className="text-xs text-zinc-500">
+                    <span>
                       {project.milestones.length}{" "}
                       {project.milestones.length === 1
                         ? "milestone"
                         : "milestones"}
                     </span>
+                    {project.summary && (
+                      <span className="hidden truncate text-zinc-500 md:inline">
+                        · {project.summary}
+                      </span>
+                    )}
                   </div>
-                  <h2 className="mt-1.5 text-lg font-semibold text-zinc-100">
-                    {project.title}
-                  </h2>
-                  {project.summary && (
-                    <p className="mt-1 line-clamp-2 text-sm text-zinc-400">
-                      {project.summary}
-                    </p>
-                  )}
-                  {project.tags.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {project.tags.map((t) => (
-                        <span
-                          key={t}
-                          className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300"
-                        >
-                          {t}
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleTogglePublish(project)}
-                    title={
-                      getPublishStatus(project.publishedAt) === "published"
-                        ? "Move to Draft"
-                        : "Publish Now"
-                    }
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-300 hover:bg-zinc-800"
-                  >
-                    {getPublishStatus(project.publishedAt) === "published" ? (
-                      <Eye className="h-4 w-4" />
-                    ) : (
-                      <EyeOff className="h-4 w-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <PublishStatusBadge
+                    publishedAt={project.publishedAt}
+                    busy={togglingId === project.id}
+                    onClick={() => void handleTogglePublish(project)}
+                  />
+
+                  <AdminButton
+                    variant="ghost"
+                    size="icon"
                     onClick={() => openEditModal(project)}
                     title="Edit mini project"
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-300 hover:bg-zinc-800"
+                    aria-label={`Edit ${project.title}`}
                   >
                     <Pencil className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(project)}
+                  </AdminButton>
+
+                  <AdminButton
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setDeletingProject(project)}
                     title="Delete mini project"
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-red-400 hover:bg-red-950/50"
+                    aria-label={`Delete ${project.title}`}
+                    className="text-zinc-500 hover:bg-red-950/60 hover:text-red-300"
                   >
                     <Trash2 className="h-4 w-4" />
-                  </button>
+                  </AdminButton>
                 </div>
               </div>
             ))}
@@ -394,39 +403,52 @@ export function AdminProjectsPage() {
         </div>
       )}
 
-      {/* Create / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-6 py-4">
-              <h2 className="text-lg font-bold text-zinc-100">
-                {editing ? "Edit Mini Project" : "Add Mini Project"}
-              </h2>
+      {/* Tabbed Create / Edit Mini Project Modal */}
+      <AdminModal
+        open={modalOpen}
+        title={editing ? `Edit: ${editing.title}` : "Add Mini Project"}
+        maxWidthClass="max-w-2xl"
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
+          {/* Modal Section Tabs */}
+          <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-950/50 px-6 py-2">
+            {(
+              [
+                { id: "details", label: "Details" },
+                {
+                  id: "brief",
+                  label: `Brief & Milestones${form.milestones.length > 0 ? ` (${form.milestones.length})` : ""}`,
+                },
+                { id: "links", label: "Links & Visibility" },
+              ] as const
+            ).map((tab) => (
               <button
+                key={tab.id}
                 type="button"
-                onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                onClick={() => setModalTab(tab.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  modalTab === tab.id
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
               >
-                <X className="h-5 w-5" />
+                {tab.label}
               </button>
-            </div>
+            ))}
+          </div>
 
-            <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
-              <div className="flex-1 space-y-5 overflow-y-auto px-6 py-4">
-                {formError && (
-                  <div className="rounded-lg border border-red-900/60 bg-red-950/50 px-3 py-2 text-sm text-red-300">
-                    {formError}
-                  </div>
-                )}
-              {/* Core & Metadata */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-                  Metadata
-                </h3>
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+            {formError && (
+              <AdminAlert tone="error" onDismiss={() => setFormError(null)}>
+                {formError}
+              </AdminAlert>
+            )}
+
+            {modalTab === "details" && (
+              <>
                 <div>
-                  <label className="block text-sm font-medium text-zinc-300">
-                    Title
-                  </label>
+                  <label className={adminLabelClass}>Project Title</label>
                   <input
                     type="text"
                     required
@@ -434,16 +456,14 @@ export function AdminProjectsPage() {
                     onChange={(e) =>
                       setForm({ ...form, title: e.target.value })
                     }
-                    placeholder="e.g., CLI Task Tracker in TypeScript"
-                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                    placeholder="e.g., Build a RESTful Task API"
+                    className={adminInputClass}
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div>
-                    <label className="block text-sm font-medium text-zinc-300">
-                      Difficulty
-                    </label>
+                    <label className={adminLabelClass}>Difficulty</label>
                     <select
                       value={form.difficulty}
                       onChange={(e) =>
@@ -452,7 +472,7 @@ export function AdminProjectsPage() {
                           difficulty: e.target.value as ProjectDifficulty,
                         })
                       }
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                      className={adminSelectClass}
                     >
                       {PROJECT_DIFFICULTIES.map((d) => (
                         <option key={d} value={d}>
@@ -463,17 +483,17 @@ export function AdminProjectsPage() {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-zinc-300">
-                      Linked Day (optional)
+                    <label className={adminLabelClass}>
+                      Assign to Day (optional)
                     </label>
                     <select
                       value={form.dayId}
                       onChange={(e) =>
                         setForm({ ...form, dayId: e.target.value })
                       }
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                      className={adminSelectClass}
                     >
-                      <option value="">None</option>
+                      <option value="">Unassigned</option>
                       {days.map((d) => (
                         <option key={d.id} value={d.id}>
                           Day {d.dayNumber}: {d.title}
@@ -483,8 +503,8 @@ export function AdminProjectsPage() {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-zinc-300">
-                      Est. Minutes
+                    <label className={adminLabelClass}>
+                      Est. Minutes (optional)
                     </label>
                     <input
                       type="number"
@@ -493,15 +513,15 @@ export function AdminProjectsPage() {
                       onChange={(e) =>
                         setForm({ ...form, estimatedMinutes: e.target.value })
                       }
-                      placeholder="60"
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                      placeholder="45"
+                      className={adminInputClass}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div className="sm:col-span-2">
-                    <label className="block text-sm font-medium text-zinc-300">
+                    <label className={adminLabelClass}>
                       Tags (comma-separated)
                     </label>
                     <input
@@ -510,13 +530,14 @@ export function AdminProjectsPage() {
                       onChange={(e) =>
                         setForm({ ...form, tagsText: e.target.value })
                       }
-                      placeholder="TypeScript, React, REST"
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                      placeholder="node, express, rest-api"
+                      className={adminInputClass}
                     />
                   </div>
+
                   <div>
-                    <label className="block text-sm font-medium text-zinc-300">
-                      Due Date
+                    <label className={adminLabelClass}>
+                      Due Date (optional)
                     </label>
                     <input
                       type="date"
@@ -524,164 +545,71 @@ export function AdminProjectsPage() {
                       onChange={(e) =>
                         setForm({ ...form, dueDate: e.target.value })
                       }
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Links & Artifacts */}
-              <div className="space-y-3 border-t border-zinc-800 pt-4">
-                <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-                  Links & Artifacts
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-300">
-                      Starter Repo URL
-                    </label>
-                    <input
-                      type="text"
-                      value={form.starterRepoUrl}
-                      onChange={(e) =>
-                        setForm({ ...form, starterRepoUrl: e.target.value })
-                      }
-                      placeholder="https://github.com/..."
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-300">
-                      Live Demo URL
-                    </label>
-                    <input
-                      type="text"
-                      value={form.demoUrl}
-                      onChange={(e) =>
-                        setForm({ ...form, demoUrl: e.target.value })
-                      }
-                      placeholder="https://..."
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-300">
-                      Spec / Rubric URL
-                    </label>
-                    <input
-                      type="text"
-                      value={form.specUrl}
-                      onChange={(e) =>
-                        setForm({ ...form, specUrl: e.target.value })
-                      }
-                      placeholder="https://..."
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-300">
-                      Reference Solution URL
-                    </label>
-                    <input
-                      type="text"
-                      value={form.solutionUrl}
-                      onChange={(e) =>
-                        setForm({ ...form, solutionUrl: e.target.value })
-                      }
-                      placeholder="https://github.com/..."
-                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                      className={adminInputClass}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-300">
-                    Starter Files / Attachment URL
-                  </label>
-                  <div className="mt-1 flex gap-2">
-                    <input
-                      type="text"
-                      value={form.attachmentUrl}
-                      onChange={(e) =>
-                        setForm({ ...form, attachmentUrl: e.target.value })
-                      }
-                      placeholder="/uploads/... or upload a starter ZIP"
-                      className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
-                    />
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700">
-                      <Upload className="h-3.5 w-3.5" />
-                      {uploading ? "Uploading..." : "Upload"}
-                      <input
-                        type="file"
-                        className="hidden"
-                        disabled={uploading}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) handleFileUpload(file);
-                        }}
-                      />
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              {/* Rich Content */}
-              <div className="space-y-3 border-t border-zinc-800 pt-4">
-                <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-                  Rich Content
-                </h3>
-                <div>
-                  <label className="block text-sm font-medium text-zinc-300">
-                    Summary
-                  </label>
+                  <label className={adminLabelClass}>Summary (optional)</label>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={form.summary}
                     onChange={(e) =>
                       setForm({ ...form, summary: e.target.value })
                     }
-                    placeholder="Short card description..."
-                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                    placeholder="Short elevator pitch shown on the day card..."
+                    className={adminTextareaClass}
                   />
                 </div>
+              </>
+            )}
 
+            {modalTab === "brief" && (
+              <>
                 <div>
-                  <label className="block text-sm font-medium text-zinc-300">
+                  <label className={adminLabelClass}>
                     Instructions (Markdown)
                   </label>
                   <textarea
-                    rows={5}
+                    rows={8}
                     value={form.instructions}
                     onChange={(e) =>
                       setForm({ ...form, instructions: e.target.value })
                     }
-                    placeholder="## Objective&#10;Describe the project goals, requirements, and tips..."
-                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                    placeholder="## Overview&#10;Write detailed project requirements in Markdown..."
+                    className={`${adminTextareaClass} font-mono text-xs leading-relaxed`}
                   />
                 </div>
 
-                <div>
-                  <div className="mb-2 flex items-center justify-between">
-                    <label className="text-sm font-medium text-zinc-300">
-                      Milestones ({form.milestones.length})
-                    </label>
-                    <button
-                      type="button"
+                <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-200">
+                      Milestones Checklist
+                    </span>
+                    <AdminButton
+                      variant="secondary"
+                      size="sm"
                       onClick={addMilestone}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add Milestone
-                    </button>
+                    </AdminButton>
                   </div>
-                  {form.milestones.length > 0 && (
+
+                  {form.milestones.length === 0 ? (
+                    <p className="py-2 text-xs text-zinc-500">
+                      No milestones yet. Add checkpoints students can check off
+                      as they build.
+                    </p>
+                  ) : (
                     <div className="space-y-2">
                       {form.milestones.map((m, idx) => (
                         <div
                           key={m.id}
-                          className="flex items-start gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2.5"
+                          className="flex items-start gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5"
                         >
-                          <div className="flex-1 space-y-1.5">
+                          <div className="min-w-0 flex-1 space-y-2">
                             <input
                               type="text"
                               value={m.title}
@@ -689,7 +617,7 @@ export function AdminProjectsPage() {
                                 updateMilestone(idx, { title: e.target.value })
                               }
                               placeholder={`Milestone ${idx + 1} title`}
-                              className="w-full rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                              className={adminInputClass}
                             />
                             <input
                               type="text"
@@ -699,57 +627,162 @@ export function AdminProjectsPage() {
                                   description: e.target.value,
                                 })
                               }
-                              placeholder="Optional details..."
-                              className="w-full rounded border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 focus:border-emerald-600 focus:outline-none"
+                              placeholder="Optional description or acceptance criteria"
+                              className={`${adminInputClass} text-xs`}
                             />
                           </div>
-                          <button
-                            type="button"
+                          <AdminButton
+                            variant="ghost"
+                            size="icon"
                             onClick={() => removeMilestone(idx)}
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
+                            title="Remove milestone"
+                            className="text-zinc-500 hover:bg-red-950/60 hover:text-red-300"
                           >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </AdminButton>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
-              </div>
+              </>
+            )}
 
-              <PublishControl
-                value={form.publishedAt}
-                onChange={(nextIso) =>
-                  setForm({ ...form, publishedAt: nextIso })
-                }
-              />
+            {modalTab === "links" && (
+              <>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={adminLabelClass}>
+                      Starter Repo URL (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.starterRepoUrl}
+                      onChange={(e) =>
+                        setForm({ ...form, starterRepoUrl: e.target.value })
+                      }
+                      placeholder="https://github.com/..."
+                      className={adminInputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={adminLabelClass}>
+                      Live Demo URL (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.demoUrl}
+                      onChange={(e) =>
+                        setForm({ ...form, demoUrl: e.target.value })
+                      }
+                      placeholder="https://..."
+                      className={adminInputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={adminLabelClass}>
+                      Spec / Rubric URL (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.specUrl}
+                      onChange={(e) =>
+                        setForm({ ...form, specUrl: e.target.value })
+                      }
+                      placeholder="https://..."
+                      className={adminInputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={adminLabelClass}>
+                      Reference Solution URL (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.solutionUrl}
+                      onChange={(e) =>
+                        setForm({ ...form, solutionUrl: e.target.value })
+                      }
+                      placeholder="https://..."
+                      className={adminInputClass}
+                    />
+                  </div>
+                </div>
 
-              </div>
+                <div>
+                  <label className={adminLabelClass}>
+                    Starter Files Attachment (optional)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.attachmentUrl}
+                      onChange={(e) =>
+                        setForm({ ...form, attachmentUrl: e.target.value })
+                      }
+                      placeholder="https://... or upload an archive"
+                      className={`${adminInputClass} flex-1`}
+                    />
+                    <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800">
+                      <Upload className="h-3.5 w-3.5 text-emerald-400" />
+                      {uploading ? "Uploading..." : "Upload"}
+                      <input
+                        type="file"
+                        className="hidden"
+                        disabled={uploading}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleFileUpload(file);
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
 
-              <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800 px-6 py-4">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-zinc-700 px-4 py-2 text-sm font-medium text-zinc-300 hover:bg-zinc-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving || uploading}
-                  className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-50 hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {saving
-                    ? "Saving..."
-                    : editing
-                      ? "Save Changes"
-                      : "Create Project"}
-                </button>
-              </div>
-            </form>
+                <PublishControl
+                  value={form.publishedAt}
+                  onChange={(nextIso) =>
+                    setForm({ ...form, publishedAt: nextIso })
+                  }
+                />
+              </>
+            )}
           </div>
-        </div>
-      )}
+
+          <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800 px-6 py-3.5">
+            <AdminButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setModalOpen(false)}
+            >
+              Cancel
+            </AdminButton>
+            <AdminButton
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={uploading}
+            >
+              {editing ? "Save Changes" : "Create Project"}
+            </AdminButton>
+          </div>
+        </form>
+      </AdminModal>
+
+      <ConfirmDialog
+        open={Boolean(deletingProject)}
+        title="Delete mini project?"
+        message={
+          deletingProject
+            ? `This will permanently delete "${deletingProject.title}".`
+            : ""
+        }
+        confirmLabel="Delete Project"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeletingProject(null)}
+      />
     </div>
   );
 }

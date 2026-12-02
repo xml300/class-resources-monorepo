@@ -1,16 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   Calendar,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
-  FolderCog,
   Lock,
   Pencil,
   Plus,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 import { getPublishStatus, type DayWithResourcesDTO } from "@repo/shared";
 import { api } from "../lib/api";
@@ -18,6 +18,15 @@ import {
   PublishControl,
   PublishStatusBadge,
 } from "../components/PublishControl";
+import {
+  AdminAlert,
+  AdminButton,
+  AdminModal,
+  ConfirmDialog,
+  adminInputClass,
+  adminLabelClass,
+  adminTextareaClass,
+} from "../components/admin/AdminUI";
 
 interface DayFormState {
   dayNumber: number;
@@ -47,11 +56,21 @@ export function AdminDashboardPage() {
     password: "",
     clearPassword: false,
   });
+  const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deletingDay, setDeletingDay] = useState<DayWithResourcesDTO | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
+
   const [syncing, setSyncing] = useState(false);
+  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
+  const syncMenuRef = useRef<HTMLDivElement | null>(null);
 
   const loadDays = async () => {
     try {
@@ -69,10 +88,25 @@ export function AdminDashboardPage() {
     loadDays();
   }, []);
 
+  useEffect(() => {
+    if (!syncMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        syncMenuRef.current &&
+        !syncMenuRef.current.contains(e.target as Node)
+      ) {
+        setSyncMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    return () => window.removeEventListener("mousedown", onMouseDown);
+  }, [syncMenuOpen]);
+
   const openCreateModal = () => {
     const nextNum =
       days.length > 0 ? Math.max(...days.map((d) => d.dayNumber)) + 1 : 1;
     setEditingDay(null);
+    setShowPassword(false);
     setForm({
       dayNumber: nextNum,
       title: "",
@@ -88,6 +122,7 @@ export function AdminDashboardPage() {
 
   const openEditModal = (day: DayWithResourcesDTO) => {
     setEditingDay(day);
+    setShowPassword(false);
     setForm({
       dayNumber: day.dayNumber,
       title: day.title,
@@ -136,6 +171,7 @@ export function AdminDashboardPage() {
   };
 
   const handleTogglePublish = async (day: DayWithResourcesDTO) => {
+    setTogglingId(day.id);
     try {
       const isLive = getPublishStatus(day.publishedAt) === "published";
       await api.updateDay(day.id, {
@@ -144,26 +180,27 @@ export function AdminDashboardPage() {
       await loadDays();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update status");
+    } finally {
+      setTogglingId(null);
     }
   };
 
-  const handleDelete = async (day: DayWithResourcesDTO) => {
-    if (
-      !window.confirm(
-        `Delete Day ${day.dayNumber}: "${day.title}" and all its resources?`
-      )
-    ) {
-      return;
-    }
+  const handleConfirmDelete = async () => {
+    if (!deletingDay) return;
+    setDeleting(true);
     try {
-      await api.deleteDay(day.id);
+      await api.deleteDay(deletingDay.id);
+      setDeletingDay(null);
       await loadDays();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete day");
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleSyncMaterials = async (force = false) => {
+    setSyncMenuOpen(false);
     setError(null);
     setSyncMessage(null);
     setSyncWarnings([]);
@@ -189,72 +226,93 @@ export function AdminDashboardPage() {
   };
 
   return (
-    <div>
-
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Compact Borderless Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/80 pb-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-100">
-            Admin: Class Days
+          <h1 className="text-xl font-bold tracking-tight text-zinc-100 sm:text-2xl">
+            Class Days
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Create and organize class days, then add resources to each day.
+          <p className="mt-0.5 text-xs text-zinc-400 sm:text-sm">
+            Select any day to manage its resources, or sync new materials from
+            Google Drive.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => handleSyncMaterials(false)}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-sm font-semibold text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`}
-            />
-            {syncing ? "Syncing..." : "Sync Drive"}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSyncMaterials(true)}
-            disabled={syncing}
-            title="Re-download all files from Google Drive even if unchanged"
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-2 text-sm font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
-          >
-            Force Re-sync
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-50 hover:bg-emerald-700"
-          >
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Split Sync Drive Button */}
+          <div ref={syncMenuRef} className="relative inline-flex">
+            <button
+              type="button"
+              onClick={() => void handleSyncMaterials(false)}
+              disabled={syncing}
+              className="inline-flex h-9 items-center gap-2 rounded-l-lg border border-zinc-700/90 bg-zinc-900 px-3.5 text-sm font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-emerald-400 ${syncing ? "animate-spin" : ""}`}
+              />
+              {syncing ? "Syncing..." : "Sync Drive"}
+            </button>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => setSyncMenuOpen((prev) => !prev)}
+              aria-label="More sync options"
+              aria-expanded={syncMenuOpen}
+              className="inline-flex h-9 items-center rounded-r-lg border border-l-0 border-zinc-700/90 bg-zinc-900 px-2 text-zinc-400 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+
+            {syncMenuOpen && (
+              <div className="absolute top-full right-0 z-20 mt-1.5 w-64 rounded-xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => void handleSyncMaterials(true)}
+                  className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-zinc-800"
+                >
+                  <p className="text-xs font-semibold text-zinc-100">
+                    Force full re-sync
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                    Ignore checksums and re-download every file from Drive.
+                  </p>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <AdminButton variant="primary" onClick={openCreateModal}>
             <Plus className="h-4 w-4" />
             Add Day
-          </button>
+          </AdminButton>
         </div>
       </div>
 
       {syncMessage && (
-        <div className="mb-4 rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-200">
+        <AdminAlert tone="success" onDismiss={() => setSyncMessage(null)}>
           {syncMessage}
-        </div>
+        </AdminAlert>
       )}
 
       {syncWarnings.length > 0 && (
-        <div className="mb-4 rounded-lg border border-amber-800/60 bg-amber-950/50 px-4 py-3 text-sm text-amber-200">
-          <p className="font-semibold">
-            Sync warnings ({syncWarnings.length}):
-          </p>
-          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-amber-200/90">
+        <AdminAlert
+          tone="warning"
+          title={`Sync warnings (${syncWarnings.length})`}
+          onDismiss={() => setSyncWarnings([])}
+        >
+          <ul className="list-disc space-y-1 pl-4">
             {syncWarnings.map((warning, idx) => (
               <li key={idx}>{warning}</li>
             ))}
           </ul>
-        </div>
+        </AdminAlert>
       )}
 
       {error && (
-        <div className="mb-4 rounded-lg border border-red-900/60 bg-red-950/50 px-4 py-3 text-sm text-red-300">
+        <AdminAlert tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </AdminAlert>
       )}
 
       {loading ? (
@@ -265,93 +323,90 @@ export function AdminDashboardPage() {
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/50 p-12 text-center">
           <p className="font-medium text-zinc-100">No days created yet</p>
           <p className="mt-1 text-sm text-zinc-400">
-            Click &ldquo;Add Day&rdquo; to create your first class session.
+            Click &ldquo;Add Day&rdquo; or &ldquo;Sync Drive&rdquo; to populate
+            your first class session.
           </p>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/80">
-          <div className="divide-y divide-zinc-800">
+        <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
+          <div className="divide-y divide-zinc-800/90">
             {days.map((day) => (
               <div
                 key={day.id}
-                className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center"
+                className="group flex flex-col justify-between gap-3 px-5 py-4 transition hover:bg-zinc-900 sm:flex-row sm:items-center"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="inline-flex items-center rounded-md border border-emerald-700/60 bg-emerald-900 px-2.5 py-0.5 text-xs font-semibold text-emerald-100">
+                <Link
+                  to={`/admin/days/${day.id}`}
+                  className="min-w-0 flex-1"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-md border border-emerald-700/60 bg-emerald-900/90 px-2 py-0.5 text-xs font-semibold text-emerald-100">
                       Day {day.dayNumber}
                     </span>
-                    <PublishStatusBadge publishedAt={day.publishedAt} />
+                    <h2 className="truncate text-base font-semibold text-zinc-100 transition group-hover:text-emerald-300">
+                      {day.title}
+                    </h2>
                     {day.hasPassword && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-800/70 bg-amber-950/70 px-2.5 py-0.5 text-xs font-medium text-amber-300">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-800/70 bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                         <Lock className="h-3 w-3" />
                         Protected
                       </span>
                     )}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-zinc-500">
                     {day.date && (
-                      <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
-                        <Calendar className="h-3.5 w-3.5" />
+                      <span className="inline-flex items-center gap-1 text-zinc-400">
+                        <Calendar className="h-3 w-3" />
                         {new Date(day.date).toLocaleDateString()}
                       </span>
                     )}
-                    <span className="text-xs text-zinc-500">
+                    <span>
                       {day.resources.length}{" "}
                       {day.resources.length === 1 ? "resource" : "resources"}
                     </span>
-                  </div>
-                  <h2 className="mt-1.5 text-lg font-semibold text-zinc-100">
-                    {day.title}
-                  </h2>
-                  {day.summary && (
-                    <p className="mt-1 line-clamp-2 text-sm text-zinc-400">
-                      {day.summary}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Link
-                    to={`/admin/days/${day.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/70 bg-emerald-950/70 px-3 py-1.5 text-sm font-medium text-emerald-300 hover:bg-emerald-900/70"
-                  >
-                    <FolderCog className="h-4 w-4" />
-                    Manage Resources
-                  </Link>
-
-                  <button
-                    type="button"
-                    onClick={() => handleTogglePublish(day)}
-                    title={
-                      getPublishStatus(day.publishedAt) === "published"
-                        ? "Move to Draft"
-                        : "Publish Now"
-                    }
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-300 hover:bg-zinc-800"
-                  >
-                    {getPublishStatus(day.publishedAt) === "published" ? (
-                      <Eye className="h-4 w-4" />
-                    ) : (
-                      <EyeOff className="h-4 w-4" />
+                    {day.summary && (
+                      <span className="hidden truncate text-zinc-500 md:inline">
+                        · {day.summary}
+                      </span>
                     )}
-                  </button>
+                  </div>
+                </Link>
 
-                  <button
-                    type="button"
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <PublishStatusBadge
+                    publishedAt={day.publishedAt}
+                    busy={togglingId === day.id}
+                    onClick={() => void handleTogglePublish(day)}
+                  />
+
+                  <AdminButton
+                    variant="ghost"
+                    size="icon"
                     onClick={() => openEditModal(day)}
-                    title="Edit day"
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-300 hover:bg-zinc-800"
+                    title="Edit day settings"
+                    aria-label={`Edit Day ${day.dayNumber}`}
                   >
                     <Pencil className="h-4 w-4" />
-                  </button>
+                  </AdminButton>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(day)}
+                  <AdminButton
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setDeletingDay(day)}
                     title="Delete day"
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-red-400 hover:bg-red-950/50"
+                    aria-label={`Delete Day ${day.dayNumber}`}
+                    className="text-zinc-500 hover:bg-red-950/60 hover:text-red-300"
                   >
                     <Trash2 className="h-4 w-4" />
-                  </button>
+                  </AdminButton>
+
+                  <Link
+                    to={`/admin/days/${day.id}`}
+                    aria-label={`Manage Day ${day.dayNumber} resources`}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-emerald-300"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Link>
                 </div>
               </div>
             ))}
@@ -359,84 +414,82 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Create / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-6 py-4">
-              <h2 className="text-lg font-bold text-zinc-100">
-                {editingDay ? `Edit Day ${editingDay.dayNumber}` : "Add New Day"}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {/* Create / Edit Day Modal */}
+      <AdminModal
+        open={modalOpen}
+        title={editingDay ? `Edit Day ${editingDay.dayNumber}` : "Add New Day"}
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+            {formError && (
+              <AdminAlert tone="error" onDismiss={() => setFormError(null)}>
+                {formError}
+              </AdminAlert>
+            )}
 
-            <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
-              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
-                {formError && (
-                  <div className="rounded-lg border border-red-900/60 bg-red-950/50 px-3 py-2 text-sm text-red-300">
-                    {formError}
-                  </div>
-                )}
-              <div>
-                <label className="block text-sm font-medium text-zinc-300">
-                  Date (optional)
-                </label>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              {!editingDay && (
+                <div>
+                  <label className={adminLabelClass}>Day #</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={form.dayNumber}
+                    onChange={(e) =>
+                      setForm({ ...form, dayNumber: Number(e.target.value) })
+                    }
+                    className={adminInputClass}
+                  />
+                </div>
+              )}
+              <div className={editingDay ? "sm:col-span-3" : "sm:col-span-2"}>
+                <label className={adminLabelClass}>Date (optional)</label>
                 <input
                   type="date"
                   value={form.date}
                   onChange={(e) => setForm({ ...form, date: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-600 focus:outline-none"
+                  className={adminInputClass}
                 />
               </div>
+            </div>
 
-              <div>
-                <label className="block text-sm font-medium text-zinc-300">
-                  Title
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder="e.g., Introduction to React Router"
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-zinc-300">
-                  Summary (optional)
-                </label>
-                <textarea
-                  rows={3}
-                  value={form.summary}
-                  onChange={(e) =>
-                    setForm({ ...form, summary: e.target.value })
-                  }
-                  placeholder="Brief overview of topics covered today..."
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <PublishControl
-                value={form.publishedAt}
-                onChange={(nextIso) =>
-                  setForm({ ...form, publishedAt: nextIso })
-                }
+            <div>
+              <label className={adminLabelClass}>Title</label>
+              <input
+                type="text"
+                required
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder="e.g., Introduction to React Router"
+                className={adminInputClass}
               />
+            </div>
 
-              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
-                <label className="block text-xs font-medium text-zinc-300">
-                  Access Password (optional)
-                </label>
+            <div>
+              <label className={adminLabelClass}>Summary (optional)</label>
+              <textarea
+                rows={3}
+                value={form.summary}
+                onChange={(e) => setForm({ ...form, summary: e.target.value })}
+                placeholder="Brief overview of topics covered today..."
+                className={adminTextareaClass}
+              />
+            </div>
+
+            <PublishControl
+              value={form.publishedAt}
+              onChange={(nextIso) => setForm({ ...form, publishedAt: nextIso })}
+            />
+
+            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+              <label className={adminLabelClass}>
+                Access Password (optional)
+              </label>
+              <div className="relative">
                 <input
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   disabled={form.clearPassword}
                   value={form.password}
                   onChange={(e) =>
@@ -447,49 +500,77 @@ export function AdminDashboardPage() {
                       ? "Leave blank to keep existing password"
                       : "Set a password to lock this day..."
                   }
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none disabled:opacity-50"
+                  className={`${adminInputClass} pr-9`}
                 />
-                {editingDay?.hasPassword && (
-                  <label className="flex items-center gap-2 text-xs text-zinc-400">
-                    <input
-                      type="checkbox"
-                      checked={form.clearPassword}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          clearPassword: e.target.checked,
-                          password: e.target.checked ? "" : form.password,
-                        })
-                      }
-                      className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 text-emerald-600"
-                    />
-                    Remove password protection
-                  </label>
-                )}
-              </div>
-
-              </div>
-
-              <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800 px-6 py-4">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-zinc-700 px-4 py-2 text-sm font-medium text-zinc-300 hover:bg-zinc-800"
+                  disabled={form.clearPassword}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-50 hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {saving ? "Saving..." : editingDay ? "Save Changes" : "Create Day"}
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
                 </button>
               </div>
-            </form>
+              {editingDay?.hasPassword && (
+                <label className="flex items-center gap-2 text-xs text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={form.clearPassword}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        clearPassword: e.target.checked,
+                        password: e.target.checked ? "" : form.password,
+                      })
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 text-emerald-600"
+                  />
+                  Remove password protection
+                </label>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+
+          <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800 px-6 py-3.5">
+            <AdminButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setModalOpen(false)}
+            >
+              Cancel
+            </AdminButton>
+            <AdminButton
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={saving}
+            >
+              {editingDay ? "Save Changes" : "Create Day"}
+            </AdminButton>
+          </div>
+        </form>
+      </AdminModal>
+
+      <ConfirmDialog
+        open={Boolean(deletingDay)}
+        title={
+          deletingDay ? `Delete Day ${deletingDay.dayNumber}?` : "Delete Day?"
+        }
+        message={
+          deletingDay
+            ? `This will permanently delete "${deletingDay.title}" and all ${deletingDay.resources.length} associated resource(s).`
+            : ""
+        }
+        confirmLabel="Delete Day"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeletingDay(null)}
+      />
     </div>
   );
 }

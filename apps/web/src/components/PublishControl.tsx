@@ -1,4 +1,4 @@
-import { Clock, Eye, EyeOff } from "lucide-react";
+import { Clock, Eye, EyeOff, Loader2 } from "lucide-react";
 import { getPublishStatus } from "@repo/shared";
 import {
   formatPublishDateTime,
@@ -6,41 +6,79 @@ import {
   toDatetimeLocalValue,
 } from "../lib/publishStatus";
 
+interface PublishStatusBadgeProps {
+  publishedAt: string | null;
+  onClick?: () => void;
+  busy?: boolean;
+}
+
 export function PublishStatusBadge({
   publishedAt,
-}: {
-  publishedAt: string | null;
-}) {
+  onClick,
+  busy = false,
+}: PublishStatusBadgeProps) {
   const status = getPublishStatus(publishedAt);
 
-  if (status === "published") {
-    return (
-      <span
-        title={`Published ${formatPublishDateTime(publishedAt)}`}
-        className="inline-flex items-center gap-1 rounded-full border border-emerald-800/70 bg-emerald-950/80 px-2.5 py-0.5 text-xs font-medium text-emerald-300"
-      >
-        <Eye className="h-3 w-3" />
-        Published
-      </span>
-    );
-  }
+  const config =
+    status === "published"
+      ? {
+          icon: Eye,
+          label: "Published",
+          title: onClick
+            ? `Published ${formatPublishDateTime(publishedAt)} — click to move to Draft`
+            : `Published ${formatPublishDateTime(publishedAt)}`,
+          classes:
+            "border-emerald-800/70 bg-emerald-950/80 text-emerald-300" +
+            (onClick ? " hover:border-emerald-600 hover:bg-emerald-900/70" : ""),
+        }
+      : status === "scheduled"
+        ? {
+            icon: Clock,
+            label: `Scheduled · ${formatPublishDateTime(publishedAt)}`,
+            title: onClick
+              ? `Scheduled for ${formatPublishDateTime(publishedAt)} — click to publish now`
+              : `Scheduled for ${formatPublishDateTime(publishedAt)}`,
+            classes:
+              "border-amber-800/70 bg-amber-950/80 text-amber-300" +
+              (onClick ? " hover:border-amber-600 hover:bg-amber-900/70" : ""),
+          }
+        : {
+            icon: EyeOff,
+            label: "Draft",
+            title: onClick ? "Draft — click to publish now" : "Draft",
+            classes:
+              "border-zinc-700 bg-zinc-800/80 text-zinc-400" +
+              (onClick
+                ? " hover:border-emerald-700/70 hover:bg-emerald-950/60 hover:text-emerald-300"
+                : ""),
+          };
 
-  if (status === "scheduled") {
+  const Icon = config.icon;
+  const baseClass = `inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${config.classes}`;
+
+  if (onClick) {
     return (
-      <span
-        title={`Scheduled for ${formatPublishDateTime(publishedAt)}`}
-        className="inline-flex items-center gap-1 rounded-full border border-amber-800/70 bg-amber-950/80 px-2.5 py-0.5 text-xs font-medium text-amber-300"
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={busy}
+        title={config.title}
+        className={`${baseClass} cursor-pointer disabled:cursor-wait disabled:opacity-60`}
       >
-        <Clock className="h-3 w-3" />
-        Scheduled · {formatPublishDateTime(publishedAt)}
-      </span>
+        {busy ? (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        ) : (
+          <Icon className="h-3 w-3" />
+        )}
+        {config.label}
+      </button>
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-xs font-medium text-zinc-400">
-      <EyeOff className="h-3 w-3" />
-      Draft
+    <span title={config.title} className={baseClass}>
+      <Icon className="h-3 w-3" />
+      {config.label}
     </span>
   );
 }
@@ -65,11 +103,9 @@ export function PublishControl({ value, onChange }: PublishControlProps) {
   };
 
   return (
-    <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+    <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-zinc-300">
-          Publishing (publishedAt)
-        </span>
+        <span className="text-xs font-medium text-zinc-300">Visibility</span>
         <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
           <button
             type="button"
@@ -107,16 +143,16 @@ export function PublishControl({ value, onChange }: PublishControlProps) {
         </div>
       </div>
 
-      {value !== null && (
+      {mode === "schedule" && value !== null && (
         <div>
           <label className="mb-1 block text-[11px] text-zinc-400">
-            Publish date & time
+            Publish date &amp; time
           </label>
           <input
             type="datetime-local"
             value={toDatetimeLocalValue(value)}
             onChange={(e) => onChange(fromDatetimeLocalValue(e.target.value))}
-            className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            className="w-full rounded-lg border border-zinc-700/90 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-100 transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
           />
         </div>
       )}
