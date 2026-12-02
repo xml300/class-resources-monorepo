@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   Copy,
   Download,
-  Hash,
+  FileCode2,
   WrapText,
 } from "lucide-react";
 import {
@@ -11,10 +11,7 @@ import {
   inferCodeLanguage,
   type CodeLanguage,
 } from "@repo/shared";
-import {
-  highlightCodeToTokens,
-  type HighlightedLines,
-} from "../lib/highlighter";
+import { CodeMirrorEditor } from "./CodeMirrorEditor";
 
 const LANGUAGE_EXTENSIONS: Record<CodeLanguage, string> = {
   typescript: "ts",
@@ -34,6 +31,22 @@ const LANGUAGE_EXTENSIONS: Record<CodeLanguage, string> = {
   plaintext: "txt",
 };
 
+const LANGUAGE_ICON_COLORS: Partial<Record<CodeLanguage, string>> = {
+  typescript: "text-sky-400",
+  tsx: "text-sky-400",
+  javascript: "text-amber-300",
+  jsx: "text-amber-300",
+  json: "text-yellow-300",
+  html: "text-orange-400",
+  css: "text-blue-400",
+  python: "text-emerald-400",
+  bash: "text-emerald-300",
+  sql: "text-purple-400",
+  yaml: "text-rose-300",
+  markdown: "text-zinc-300",
+  dockerfile: "text-sky-300",
+};
+
 export interface CodeBlockProps {
   code: string;
   language?: string | null;
@@ -50,18 +63,14 @@ export function CodeBlock({
   language,
   filename,
   title,
-  defaultShowLineNumbers = false,
+  defaultShowLineNumbers = true,
   allowDownload = false,
   compact = false,
   className = "",
 }: CodeBlockProps) {
   const normalizedLang = useMemo(
-    () => inferCodeLanguage(filename, language),
+    () => inferCodeLanguage(filename, language) ?? "plaintext",
     [filename, language]
-  );
-  const [tokens, setTokens] = useState<HighlightedLines | null>(null);
-  const [showLineNumbers, setShowLineNumbers] = useState(
-    defaultShowLineNumbers
   );
   const [wrapLines, setWrapLines] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -70,42 +79,19 @@ export function CodeBlock({
     () => code.replace(/\r\n/g, "\n").replace(/\n$/, ""),
     [code]
   );
-  const rawLines = useMemo(
-    () => normalizedCode.split("\n"),
-    [normalizedCode]
-  );
-
-  useEffect(() => {
-    let active = true;
-    setTokens(null);
-
-    if (!normalizedLang || normalizedLang === "plaintext") {
-      return;
-    }
-
-    highlightCodeToTokens(normalizedCode, normalizedLang).then((result) => {
-      if (active) {
-        setTokens(result);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [normalizedCode, normalizedLang]);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(normalizedCode);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
       // Ignore clipboard errors in unsupported contexts
     }
   };
 
   const handleDownload = () => {
-    const ext = normalizedLang ? LANGUAGE_EXTENSIONS[normalizedLang] : "txt";
+    const ext = LANGUAGE_EXTENSIONS[normalizedLang] ?? "txt";
     const slug = (title || "snippet")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -127,66 +113,43 @@ export function CodeBlock({
     URL.revokeObjectURL(objectUrl);
   };
 
-  const displayLang = normalizedLang
-    ? CODE_LANGUAGE_LABELS[normalizedLang]
-    : language?.trim() || "Code";
-
-  const lineCount = rawLines.length;
-  const lineNumberWidth =
-    lineCount >= 1000 ? "w-11" : lineCount >= 100 ? "w-9" : "w-7";
+  const tabLabel =
+    filename ||
+    CODE_LANGUAGE_LABELS[normalizedLang] ||
+    language?.trim() ||
+    "Code";
+  const iconColor = LANGUAGE_ICON_COLORS[normalizedLang] ?? "text-emerald-400";
 
   return (
     <div
-      className={`overflow-hidden rounded-xl border border-zinc-800 bg-[#0d1117] shadow-xs ${className}`}
+      className={`overflow-hidden rounded-xl border border-zinc-800/90 bg-[#111216] shadow-xs ${className}`}
     >
-      {/* Toolbar Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 bg-zinc-900/90 px-3.5 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          {filename && (
-            <span className="truncate font-mono text-xs font-medium text-zinc-200">
-              {filename}
+      {/* VS Code–style single-row tab bar */}
+      <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2">
+        <div className="flex h-full min-w-0 items-center">
+          <div className="flex h-full min-w-0 items-center gap-1.5 border-t-2 border-r border-t-emerald-500 border-r-zinc-800/90 bg-[#111216] px-3">
+            <FileCode2 className={`h-3.5 w-3.5 shrink-0 ${iconColor}`} />
+            <span className="truncate font-mono text-xs text-zinc-200">
+              {tabLabel}
             </span>
-          )}
-          <span className="rounded-md border border-zinc-700/80 bg-zinc-950/80 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-emerald-300 uppercase">
-            {displayLang}
-          </span>
-          {!compact && (
-            <span className="text-[11px] text-zinc-500">
-              {lineCount} {lineCount === 1 ? "line" : "lines"}
-            </span>
-          )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           {!compact && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowLineNumbers((prev) => !prev)}
-                title={showLineNumbers ? "Hide line numbers" : "Show line numbers"}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                  showLineNumbers
-                    ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300"
-                    : "border-zinc-700/80 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <Hash className="h-3 w-3" />
-                <span className="hidden sm:inline">Lines</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWrapLines((prev) => !prev)}
-                title={wrapLines ? "Disable word wrap" : "Enable word wrap"}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                  wrapLines
-                    ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300"
-                    : "border-zinc-700/80 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <WrapText className="h-3 w-3" />
-                <span className="hidden sm:inline">Wrap</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setWrapLines((prev) => !prev)}
+              title={wrapLines ? "Disable word wrap" : "Toggle word wrap"}
+              aria-label={wrapLines ? "Disable word wrap" : "Toggle word wrap"}
+              className={`rounded-md p-1.5 transition ${
+                wrapLines
+                  ? "bg-emerald-950/70 text-emerald-300"
+                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              <WrapText className="h-3.5 w-3.5" />
+            </button>
           )}
 
           {allowDownload && (
@@ -194,106 +157,38 @@ export function CodeBlock({
               type="button"
               onClick={handleDownload}
               title="Download file"
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
+              aria-label="Download file"
+              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
             >
-              <Download className="h-3 w-3" />
-              <span className="hidden sm:inline">Download</span>
+              <Download className="h-3.5 w-3.5" />
             </button>
           )}
 
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
+            title={copied ? "Copied" : "Copy code"}
+            aria-label={copied ? "Copied" : "Copy code"}
+            className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
           >
             {copied ? (
-              <>
-                <Check className="h-3 w-3 text-emerald-400" />
-                Copied
-              </>
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
             ) : (
-              <>
-                <Copy className="h-3 w-3" />
-                Copy
-              </>
+              <Copy className="h-3.5 w-3.5" />
             )}
           </button>
         </div>
       </div>
 
-      {/* Code Body */}
-      <div className="overflow-x-auto py-3.5">
-        <pre
-          className={`font-mono text-xs leading-relaxed sm:text-[13px] ${
-            wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"
-          }`}
-        >
-          <code className="block min-w-full">
-            {tokens
-              ? tokens.map((line, lineIdx) => (
-                  <div
-                    key={lineIdx}
-                    className="flex px-4 hover:bg-zinc-800/35"
-                  >
-                    {showLineNumbers && (
-                      <span
-                        aria-hidden="true"
-                        className={`mr-4 inline-block shrink-0 select-none text-right text-zinc-600 ${lineNumberWidth}`}
-                      >
-                        {lineIdx + 1}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      {line.length === 0 ? (
-                        "\n"
-                      ) : (
-                        line.map((token, tokenIdx) => (
-                          <span
-                            key={tokenIdx}
-                            style={{
-                              color: token.color,
-                              fontStyle:
-                                token.fontStyle && token.fontStyle & 1
-                                  ? "italic"
-                                  : undefined,
-                              fontWeight:
-                                token.fontStyle && token.fontStyle & 2
-                                  ? 600
-                                  : undefined,
-                              textDecoration:
-                                token.fontStyle && token.fontStyle & 4
-                                  ? "underline"
-                                  : undefined,
-                            }}
-                          >
-                            {token.content}
-                          </span>
-                        ))
-                      )}
-                    </span>
-                  </div>
-                ))
-              : rawLines.map((line, lineIdx) => (
-                  <div
-                    key={lineIdx}
-                    className="flex px-4 text-zinc-200 hover:bg-zinc-800/35"
-                  >
-                    {showLineNumbers && (
-                      <span
-                        aria-hidden="true"
-                        className={`mr-4 inline-block shrink-0 select-none text-right text-zinc-600 ${lineNumberWidth}`}
-                      >
-                        {lineIdx + 1}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      {line.length === 0 ? "\n" : line}
-                    </span>
-                  </div>
-                ))}
-          </code>
-        </pre>
-      </div>
+      {/* Read-only CodeMirror body */}
+      <CodeMirrorEditor
+        value={normalizedCode}
+        language={normalizedLang}
+        readOnly
+        autoHeight
+        wrapLines={wrapLines}
+        showLineNumbers={defaultShowLineNumbers}
+      />
     </div>
   );
 }

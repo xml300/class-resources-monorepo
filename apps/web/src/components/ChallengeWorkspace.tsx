@@ -6,14 +6,15 @@ import {
   Eye,
   FileCode2,
   FlaskConical,
-  FolderOpen,
   Loader2,
+  Lock,
   Play,
   RotateCcw,
   Sparkles,
   Terminal,
   XCircle,
 } from "lucide-react";
+import { inferCodeLanguage } from "@repo/shared";
 import { parseChallengeFromMarkdown } from "../lib/challengeParser";
 import {
   isWebContainerSupported,
@@ -35,7 +36,7 @@ interface ChallengeWorkspaceProps {
   onPassed: () => void;
 }
 
-type LeftTab = "instructions" | "tests" | "files" | "solution";
+type LeftTab = "instructions" | "tests" | "solution";
 
 function getDraftStorageKey(resourceId: string, sectionId: string): string {
   return `challenge-draft:${resourceId}:${sectionId}`;
@@ -81,6 +82,9 @@ export function ChallengeWorkspace({
   const [code, setCode] = useState<string>(
     () => readDraft(resourceId, sectionId) ?? parsed.starterCode
   );
+  const [activeEditorTab, setActiveEditorTab] = useState<string>(
+    parsed.entryFilename
+  );
   const [cliArgs, setCliArgs] = useState<string>(parsed.defaultArgs);
   const [showArgsInput, setShowArgsInput] = useState<boolean>(
     Boolean(parsed.defaultArgs)
@@ -105,6 +109,7 @@ export function ChallengeWorkspace({
   useEffect(() => {
     const saved = readDraft(resourceId, sectionId);
     setCode(saved ?? parsed.starterCode);
+    setActiveEditorTab(parsed.entryFilename);
     setCliArgs(parsed.defaultArgs);
     setShowArgsInput(Boolean(parsed.defaultArgs));
     setLeftTab("instructions");
@@ -112,7 +117,13 @@ export function ChallengeWorkspace({
     setResult(null);
     setStreamingOutput("");
     setOutputView("results");
-  }, [resourceId, sectionId, parsed.starterCode, parsed.defaultArgs]);
+  }, [
+    resourceId,
+    sectionId,
+    parsed.starterCode,
+    parsed.defaultArgs,
+    parsed.entryFilename,
+  ]);
 
   const handleCodeChange = useCallback(
     (next: string) => {
@@ -207,9 +218,24 @@ export function ChallengeWorkspace({
               ? "Runtime Error"
               : "Node.js Sandbox";
 
+  const activeMountedFile = useMemo(
+    () =>
+      activeEditorTab === parsed.entryFilename
+        ? null
+        : parsed.files.find((f) => f.path === activeEditorTab) ?? null,
+    [activeEditorTab, parsed.entryFilename, parsed.files]
+  );
+  const isViewingReadOnlyFile = Boolean(activeMountedFile);
+  const activeEditorValue = activeMountedFile
+    ? activeMountedFile.content
+    : code;
+  const activeEditorLanguage = activeMountedFile
+    ? inferCodeLanguage(activeMountedFile.path) ?? "plaintext"
+    : parsed.language;
+
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-      {/* LEFT PANE: Prompt, Sample Tests, Files, Solution */}
+      {/* LEFT PANE: Prompt, Sample Tests, Solution */}
       <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:max-h-[760px]">
         {/* Left Tabs */}
         <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2">
@@ -241,21 +267,6 @@ export function ChallengeWorkspace({
             </button>
           )}
 
-          {parsed.files.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setLeftTab("files")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                leftTab === "files"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-              Files ({parsed.files.length})
-            </button>
-          )}
-
           {parsed.solutionCode && (
             <button
               type="button"
@@ -279,43 +290,21 @@ export function ChallengeWorkspace({
           )}
 
           {leftTab === "tests" && parsed.sampleTests && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <p className="text-xs text-zinc-400">
-                Executed with <code className="font-mono text-zinc-300">node --test</code> against{" "}
-                <code className="font-mono text-emerald-300">./{parsed.entryFilename}</code>.
+                Executed with{" "}
+                <code className="font-mono text-zinc-300">node --test</code>{" "}
+                against{" "}
+                <code className="font-mono text-emerald-300">
+                  ./{parsed.entryFilename}
+                </code>
+                .
               </p>
               <CodeBlock
                 code={parsed.sampleTests}
                 language={parsed.language}
                 filename="sample.test.mjs"
               />
-            </div>
-          )}
-
-          {leftTab === "files" && parsed.files.length > 0 && (
-            <div className="space-y-4">
-              <p className="text-xs text-zinc-400">
-                Mounted in the WebContainer working directory for{" "}
-                <code className="font-mono text-zinc-300">node:fs</code> /{" "}
-                <code className="font-mono text-zinc-300">import</code> access:
-              </p>
-              {parsed.files.map((file) => (
-                <div key={file.path}>
-                  <CodeBlock
-                    code={file.content}
-                    filename={file.path}
-                    language={
-                      file.path.endsWith(".json")
-                        ? "json"
-                        : file.path.endsWith(".ts")
-                          ? "typescript"
-                          : file.path.endsWith(".js") || file.path.endsWith(".mjs")
-                            ? "javascript"
-                            : "plaintext"
-                    }
-                  />
-                </div>
-              ))}
             </div>
           )}
 
@@ -334,7 +323,8 @@ export function ChallengeWorkspace({
                     Reference Solution Hidden
                   </h3>
                   <p className="mt-1 text-xs text-zinc-400">
-                    Pass all tests with Attempt to unlock automatically, or reveal it now if you're stuck.
+                    Pass all tests with Attempt to unlock automatically, or
+                    reveal it now if you&apos;re stuck.
                   </p>
                   <button
                     type="button"
@@ -351,56 +341,109 @@ export function ChallengeWorkspace({
         </div>
       </div>
 
-      {/* RIGHT PANE: CodeMirror Editor + Runner Toolbar + Output */}
-      <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 xl:col-span-7 xl:max-h-[760px]">
-        {/* Editor Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/80 px-3 py-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-200">
-              <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />
-              {parsed.entryFilename}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                runnerStatus === "ready"
-                  ? "bg-emerald-950/80 text-emerald-300"
-                  : runnerStatus === "error"
-                    ? "bg-red-950/80 text-red-300"
-                    : isBusy
-                      ? "bg-amber-950/80 text-amber-300"
-                      : "bg-zinc-800/80 text-zinc-400"
+      {/* RIGHT PANE: VS Code File Tabs + CodeMirror Editor + Runner Toolbar + Output */}
+      <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:col-span-7 xl:max-h-[760px]">
+        {/* VS Code–style File Tab Strip */}
+        <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2.5">
+          <div
+            role="tablist"
+            aria-label="Workspace files"
+            className="flex h-full min-w-0 flex-1 items-center overflow-x-auto"
+          >
+            {/* Primary editable entry file tab */}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isViewingReadOnlyFile}
+              onClick={() => setActiveEditorTab(parsed.entryFilename)}
+              className={`flex h-full shrink-0 items-center gap-1.5 border-r border-zinc-800/90 px-3 font-mono text-xs transition ${
+                !isViewingReadOnlyFile
+                  ? "border-t-2 border-t-emerald-500 bg-[#111216] text-zinc-100"
+                  : "border-t-2 border-t-transparent bg-[#18191f] text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200"
               }`}
             >
-              {isBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-              {statusLabel}
-            </span>
+              <FileCode2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>{parsed.entryFilename}</span>
+            </button>
+
+            {/* Mounted challenge files as read-only tabs */}
+            {parsed.files.map((file) => {
+              const isActive = activeEditorTab === file.path;
+              return (
+                <button
+                  key={file.path}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  title={`${file.path} (read-only)`}
+                  onClick={() => setActiveEditorTab(file.path)}
+                  className={`flex h-full shrink-0 items-center gap-1.5 border-r border-zinc-800/90 px-3 font-mono text-xs transition ${
+                    isActive
+                      ? "border-t-2 border-t-emerald-500 bg-[#111216] text-zinc-100"
+                      : "border-t-2 border-t-transparent bg-[#18191f] text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200"
+                  }`}
+                >
+                  <Lock className="h-3 w-3 shrink-0 text-zinc-500" />
+                  <span>{file.path}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              runnerStatus === "ready"
+                ? "bg-emerald-950/80 text-emerald-300"
+                : runnerStatus === "error"
+                  ? "bg-red-950/80 text-red-300"
+                  : isBusy
+                    ? "bg-amber-950/80 text-amber-300"
+                    : "bg-zinc-800/80 text-zinc-400"
+            }`}
+          >
+            {isBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+            {statusLabel}
+          </span>
+        </div>
+
+        {/* Runner Action Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#14151a] px-3 py-1.5">
+          <div className="flex items-center gap-2">
+            {isViewingReadOnlyFile ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <Lock className="h-3 w-3 text-zinc-500" />
+                Read-only workspace file
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowArgsInput((prev) => !prev)}
+                title="Toggle CLI arguments (process.argv)"
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
+                  showArgsInput || cliArgs
+                    ? "border-emerald-700/60 bg-emerald-950/50 text-emerald-300"
+                    : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <Terminal className="h-3 w-3" />
+                Args
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowArgsInput((prev) => !prev)}
-              title="Toggle CLI arguments (process.argv)"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
-                showArgsInput || cliArgs
-                  ? "border-emerald-700/60 bg-emerald-950/50 text-emerald-300"
-                  : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Terminal className="h-3 w-3" />
-              Args
-            </button>
-
-            <button
-              type="button"
-              onClick={handleResetCode}
-              disabled={isBusy}
-              title="Reset editor to starter code"
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Reset
-            </button>
+            {!isViewingReadOnlyFile && (
+              <button
+                type="button"
+                onClick={handleResetCode}
+                disabled={isBusy}
+                title="Reset editor to starter code"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
+              </button>
+            )}
 
             <button
               type="button"
@@ -440,7 +483,7 @@ export function ChallengeWorkspace({
         </div>
 
         {/* Optional CLI Args Row */}
-        {showArgsInput && (
+        {showArgsInput && !isViewingReadOnlyFile && (
           <div className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-900/50 px-3 py-1.5">
             <span className="shrink-0 font-mono text-[11px] text-zinc-400">
               $ node {parsed.entryFilename}
@@ -463,13 +506,14 @@ export function ChallengeWorkspace({
           </div>
         )}
 
-        {/* CodeMirror Editor */}
+        {/* CodeMirror Editor (editable entry file or read-only mounted file) */}
         <div className="min-h-[280px] flex-1 overflow-auto">
           <CodeMirrorEditor
-            value={code}
-            onChange={handleCodeChange}
-            language={parsed.language}
-            onRun={handlePrimaryShortcut}
+            value={activeEditorValue}
+            onChange={isViewingReadOnlyFile ? undefined : handleCodeChange}
+            language={activeEditorLanguage}
+            readOnly={isViewingReadOnlyFile}
+            onRun={isViewingReadOnlyFile ? undefined : handlePrimaryShortcut}
             className="h-full min-h-[280px]"
           />
         </div>
