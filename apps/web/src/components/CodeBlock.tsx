@@ -42,8 +42,8 @@ export function CodeBlock({
   className = "",
 }: CodeBlockProps) {
   const normalizedLang = useMemo(
-    () => inferCodeLanguage(filename, language) ?? "plaintext",
-    [filename, language]
+    () => inferCodeLanguage(filename, language, code) ?? "plaintext",
+    [filename, language, code]
   );
   const [copied, setCopied] = useState(false);
 

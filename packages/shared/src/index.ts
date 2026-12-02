@@ -138,25 +138,117 @@ export function normalizeCodeLanguage(
   return LANGUAGE_ALIAS_MAP[cleaned] ?? null;
 }
 
+export function detectCodeLanguageFromContent(
+  content?: string | null
+): CodeLanguage | null {
+  if (!content) return null;
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+
+  // JSON
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      JSON.parse(trimmed);
+      return "json";
+    } catch {
+      // Not valid JSON, continue heuristic checks
+    }
+  }
+
+  // HTML
+  if (/^<!doctype\s+html\b|^<html\b|<\/(div|body|head|section|main|script)>/i.test(trimmed)) {
+    return "html";
+  }
+
+  // Dockerfile
+  if (/^FROM\s+\S+/m.test(trimmed) && /^(RUN|WORKDIR|COPY|CMD|EXPOSE|ENV)\s+/m.test(trimmed)) {
+    return "dockerfile";
+  }
+
+  // SQL
+  if (
+    /\b(CREATE\s+TABLE|ALTER\s+TABLE|INSERT\s+INTO|SELECT\s+.+\s+FROM|DELETE\s+FROM)\b/i.test(
+      trimmed
+    )
+  ) {
+    return "sql";
+  }
+
+  // Python
+  if (
+    /^\s*def\s+\w+\s*\(.*\)\s*:/m.test(trimmed) ||
+    /^\s*from\s+\w[\w.]*\s+import\s+/m.test(trimmed) ||
+    /^\s*import\s+[a-zA-Z_][\w.]*(?:\s+as\s+\w+)?\s*$/m.test(trimmed) ||
+    /^\s*(with|for)\s+.+:\s*$/m.test(trimmed) ||
+    /if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(trimmed)
+  ) {
+    return "python";
+  }
+
+  // Bash / Shell
+  if (
+    /^#!\/(usr\/bin\/env\s+|bin\/)(ba)?sh\b/.test(trimmed) ||
+    /^\s*(npm|npx|yarn|pnpm|curl|git|docker|mkdir|chmod)\s+/m.test(trimmed)
+  ) {
+    return "bash";
+  }
+
+  // TypeScript / TSX
+  const hasJsx = /<[A-Z]\w*[\s/>]/.test(trimmed) && /return\s*\(?[\s\n]*</.test(trimmed);
+  if (
+    /\b(interface|type)\s+[A-Z]\w*\s*(=|\{)/.test(trimmed) ||
+    /:\s*(string|number|boolean|void|unknown|never|Promise<|Request|Response|NextFunction)\b/.test(
+      trimmed
+    )
+  ) {
+    return hasJsx ? "tsx" : "typescript";
+  }
+
+  // JavaScript / JSX
+  if (
+    /\b(import\s+.+\s+from\s+['"]|require\s*\(|module\.exports\b|export\s+(default|const|let|function|async|class)\b|console\.\w+\(|const\s+\w+\s*=|let\s+\w+\s*=|async\s+function\b|=>\s*\{)/.test(
+      trimmed
+    )
+  ) {
+    return hasJsx ? "jsx" : "javascript";
+  }
+
+  // CSS
+  if (/[.#]?[\w-]+\s*\{[^}]*:\s*[^;]+;/.test(trimmed)) {
+    return "css";
+  }
+
+  return null;
+}
+
 export function inferCodeLanguage(
   filenameOrUrl?: string | null,
-  explicitLanguage?: string | null
+  explicitLanguage?: string | null,
+  content?: string | null
 ): CodeLanguage | null {
   const normalizedExplicit = normalizeCodeLanguage(explicitLanguage);
   if (normalizedExplicit && normalizedExplicit !== "plaintext") {
     return normalizedExplicit;
   }
-  if (!filenameOrUrl) return normalizedExplicit;
-
-  const cleanPath = filenameOrUrl.split("?")[0].split("#")[0];
-  const base = cleanPath.split("/").pop()?.toLowerCase() ?? "";
-  if (base === "dockerfile" || base.startsWith("dockerfile.")) {
-    return "dockerfile";
+  if (filenameOrUrl) {
+    const cleanPath = filenameOrUrl.split("?")[0].split("#")[0];
+    const base = cleanPath.split("/").pop()?.toLowerCase() ?? "";
+    if (base === "dockerfile" || base.startsWith("dockerfile.")) {
+      return "dockerfile";
+    }
+    const dotIdx = base.lastIndexOf(".");
+    if (dotIdx !== -1) {
+      const ext = base.slice(dotIdx + 1);
+      if (LANGUAGE_ALIAS_MAP[ext]) {
+        return LANGUAGE_ALIAS_MAP[ext];
+      }
+    }
   }
-  const dotIdx = base.lastIndexOf(".");
-  if (dotIdx === -1) return normalizedExplicit;
-  const ext = base.slice(dotIdx + 1);
-  return LANGUAGE_ALIAS_MAP[ext] ?? normalizedExplicit;
+
+  return detectCodeLanguageFromContent(content) ?? normalizedExplicit;
 }
 
 export const resourceFileInputSchema = z.object({

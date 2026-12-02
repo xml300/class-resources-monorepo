@@ -758,7 +758,8 @@ export function HomePage() {
                         const isFolder = (item.fileCount ?? 0) > 0;
                         const resolvedLang = inferCodeLanguage(
                           item.filename || item.url,
-                          item.language
+                          item.language,
+                          item.content
                         );
                         const lineCount = item.content
                           ? item.content.replace(/\r\n/g, "\n").split("\n")

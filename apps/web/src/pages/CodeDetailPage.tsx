@@ -114,11 +114,12 @@ export function CodeDetailPage() {
 
   const folderFiles = resource.files ?? [];
   const isCodeFolder = folderFiles.length > 0;
+  const codeBody = resource.content ?? fetchedCode;
   const resolvedLanguage = inferCodeLanguage(
     resource.filename || resource.url,
-    resource.language
+    resource.language,
+    codeBody
   );
-  const codeBody = resource.content ?? fetchedCode;
   const inferredFilename =
     resource.filename ||
     (resource.url?.startsWith("/uploads/")
@@ -146,7 +147,8 @@ export function CodeDetailPage() {
               const isCurrent = item.id === resource.id;
               const lang = inferCodeLanguage(
                 item.filename || item.url,
-                item.language
+                item.language,
+                item.content
               );
               const itemIsFolder = (item.fileCount ?? 0) > 0;
               return (
