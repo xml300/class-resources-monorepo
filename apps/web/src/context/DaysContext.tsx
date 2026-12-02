@@ -31,16 +31,6 @@ function writeStoredDayNumber(dayNumber: number): void {
   }
 }
 
-function resolveSectionListPath(pathname: string): string | null {
-  if (pathname === "/" || pathname === "/exercises" || pathname === "/code" || pathname === "/projects") {
-    return pathname;
-  }
-  if (pathname.startsWith("/exercises/")) return "/exercises";
-  if (pathname.startsWith("/code/")) return "/code";
-  if (pathname.startsWith("/projects/")) return "/projects";
-  return null;
-}
-
 interface DaysContextValue {
   days: DayWithResourcesDTO[];
   activeDay: DayWithResourcesDTO | null;
@@ -118,8 +108,7 @@ export function DaysProvider({ children }: { children: ReactNode }) {
       setSelectedDayNumber(dayNumber);
       writeStoredDayNumber(dayNumber);
 
-      const sectionPath = resolveSectionListPath(location.pathname);
-      if (sectionPath === location.pathname) {
+      if (location.pathname === "/") {
         setSearchParams(
           (prev) => {
             const next = new URLSearchParams(prev);
@@ -128,8 +117,6 @@ export function DaysProvider({ children }: { children: ReactNode }) {
           },
           { replace: false }
         );
-      } else if (sectionPath) {
-        navigate(`${sectionPath}?day=${dayNumber}`);
       } else {
         navigate(`/?day=${dayNumber}`);
       }

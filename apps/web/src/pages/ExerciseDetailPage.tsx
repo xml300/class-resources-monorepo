@@ -282,11 +282,11 @@ export function ExerciseDetailPage() {
     return (
       <div>
         <Link
-          to="/exercises"
+          to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to Coding Exercises
+          Back to Class Resources
         </Link>
         <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
           {error || "Coding exercise not found"}
@@ -452,19 +452,13 @@ export function ExerciseDetailPage() {
         )}
       </StudentSidebar>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
         <Link
-          to={`/exercises?day=${exercise.day.dayNumber}`}
+          to={`/?day=${exercise.day.dayNumber}#section-challenges`}
           className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
         >
           <ArrowLeft className="h-4 w-4" />
-          Day {exercise.day.dayNumber} Challenges
-        </Link>
-        <Link
-          to={`/?day=${exercise.day.dayNumber}`}
-          className="text-xs font-medium text-zinc-400 transition hover:text-emerald-300"
-        >
-          Back to Day {exercise.day.dayNumber} Materials
+          Back to Day {exercise.day.dayNumber}
         </Link>
       </div>
 

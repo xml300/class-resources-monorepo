@@ -133,11 +133,11 @@ export function ProjectDetailPage() {
     return (
       <div>
         <Link
-          to="/projects"
+          to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to Mini Projects
+          Back to Class Resources
         </Link>
         <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
           {error || "Mini project not found"}
@@ -289,13 +289,17 @@ export function ProjectDetailPage() {
 
       <div>
         <Link
-          to={project.day ? `/projects?day=${project.day.dayNumber}` : "/projects"}
+          to={
+            project.day
+              ? `/?day=${project.day.dayNumber}#section-projects`
+              : "/"
+          }
           className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
         >
           <ArrowLeft className="h-4 w-4" />
           {project.day
-            ? `Day ${project.day.dayNumber} Mini Projects`
-            : "Mini Projects"}
+            ? `Back to Day ${project.day.dayNumber}`
+            : "Back to Class Resources"}
         </Link>
       </div>
 

@@ -112,11 +112,11 @@ export function CodeDetailPage() {
     return (
       <div>
         <Link
-          to="/code"
+          to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to Code Library
+          Back to Class Resources
         </Link>
         <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
           {error || "Code resource not found"}
@@ -207,19 +207,13 @@ export function CodeDetailPage() {
         )}
       </StudentSidebar>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
         <Link
-          to={`/code?day=${resource.day.dayNumber}`}
+          to={`/?day=${resource.day.dayNumber}#section-code`}
           className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
         >
           <ArrowLeft className="h-4 w-4" />
-          Day {resource.day.dayNumber} Code Snippets
-        </Link>
-        <Link
-          to={`/?day=${resource.day.dayNumber}`}
-          className="text-xs font-medium text-zinc-400 transition hover:text-emerald-300"
-        >
-          Back to Day {resource.day.dayNumber} Materials
+          Back to Day {resource.day.dayNumber}
         </Link>
       </div>
 

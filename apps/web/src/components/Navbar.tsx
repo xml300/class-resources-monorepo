@@ -70,7 +70,7 @@ export function Navbar() {
                     aria-label="Select class day"
                     value={activeDay.dayNumber}
                     onChange={(e) => setActiveDayNumber(Number(e.target.value))}
-                    className="cursor-pointer appearance-none rounded-lg bg-emerald-800 px-3 py-1 text-center text-xs font-medium text-emerald-50 shadow-xs transition hover:bg-emerald-700 focus:outline-none"
+                    className="max-w-[11rem] cursor-pointer appearance-none truncate rounded-lg bg-emerald-800 px-3 py-1 text-center text-xs font-medium text-emerald-50 shadow-xs transition hover:bg-emerald-700 focus:outline-none sm:max-w-[18rem]"
                   >
                     {days.map((day) => (
                       <option
@@ -78,7 +78,7 @@ export function Navbar() {
                         value={day.dayNumber}
                         className="bg-zinc-900 text-zinc-100"
                       >
-                        Day {day.dayNumber}
+                        Day {day.dayNumber} — {day.title}
                       </option>
                     ))}
                   </select>

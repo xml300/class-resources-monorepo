@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { DaysProvider } from "./context/DaysContext";
 import { Navbar } from "./components/Navbar";
@@ -8,24 +8,15 @@ import { StudentLayout } from "./layouts/StudentLayout";
 import { AdminLayout } from "./layouts/AdminLayout";
 import { HomePage } from "./pages/HomePage";
 
-const ExercisesPage = lazy(() =>
-  import("./pages/ExercisesPage").then((m) => ({ default: m.ExercisesPage }))
-);
 const ExerciseDetailPage = lazy(() =>
   import("./pages/ExerciseDetailPage").then((m) => ({
     default: m.ExerciseDetailPage,
   }))
 );
-const CodePage = lazy(() =>
-  import("./pages/CodePage").then((m) => ({ default: m.CodePage }))
-);
 const CodeDetailPage = lazy(() =>
   import("./pages/CodeDetailPage").then((m) => ({
     default: m.CodeDetailPage,
   }))
-);
-const ProjectsPage = lazy(() =>
-  import("./pages/ProjectsPage").then((m) => ({ default: m.ProjectsPage }))
 );
 const ProjectDetailPage = lazy(() =>
   import("./pages/ProjectDetailPage").then((m) => ({
@@ -61,6 +52,13 @@ const AdminPullRequestsPage = lazy(() =>
   }))
 );
 
+function LegacySectionRedirect({ hash }: { hash: string }) {
+  const [searchParams] = useSearchParams();
+  const day = searchParams.get("day");
+  const query = day ? `?day=${encodeURIComponent(day)}` : "";
+  return <Navigate to={`/${query}#${hash}`} replace />;
+}
+
 function RouteFallback() {
   return (
     <div className="flex min-h-[50vh] items-center justify-center">
@@ -85,14 +83,23 @@ export function App() {
                       path="/resources/:id"
                       element={<ResourceDetailPage />}
                     />
-                    <Route path="/exercises" element={<ExercisesPage />} />
+                    <Route
+                      path="/exercises"
+                      element={<LegacySectionRedirect hash="section-challenges" />}
+                    />
                     <Route
                       path="/exercises/:id"
                       element={<ExerciseDetailPage />}
                     />
-                    <Route path="/code" element={<CodePage />} />
+                    <Route
+                      path="/code"
+                      element={<LegacySectionRedirect hash="section-code" />}
+                    />
                     <Route path="/code/:id" element={<CodeDetailPage />} />
-                    <Route path="/projects" element={<ProjectsPage />} />
+                    <Route
+                      path="/projects"
+                      element={<LegacySectionRedirect hash="section-projects" />}
+                    />
                     <Route
                       path="/projects/:id"
                       element={<ProjectDetailPage />}

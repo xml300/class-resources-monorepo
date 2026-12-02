@@ -8,7 +8,6 @@ import {
 import { createPortal } from "react-dom";
 import { Outlet } from "react-router-dom";
 import { PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { ContentToggle } from "../components/ContentToggle";
 
 const SIDEBAR_COLLAPSED_KEY = "student-sidebar-collapsed";
 
@@ -143,31 +142,31 @@ export function StudentLayout() {
         {/* Shared Fluid Main Content */}
         <div className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
           <div className="w-full space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className={`flex flex-wrap items-center gap-2.5 ${
+                desktopCollapsed ? "" : "lg:hidden"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 lg:hidden"
+              >
+                <PanelLeftOpen className="h-4 w-4 text-emerald-400" />
+                Contents
+              </button>
+
+              {desktopCollapsed && (
                 <button
                   type="button"
-                  onClick={() => setSidebarOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 lg:hidden"
+                  onClick={() => setCollapsedPersisted(false)}
+                  title="Expand sidebar"
+                  className="hidden items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700/70 hover:bg-zinc-800 hover:text-emerald-300 lg:inline-flex"
                 >
                   <PanelLeftOpen className="h-4 w-4 text-emerald-400" />
                   Contents
                 </button>
-
-                {desktopCollapsed && (
-                  <button
-                    type="button"
-                    onClick={() => setCollapsedPersisted(false)}
-                    title="Expand sidebar"
-                    className="hidden items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700/70 hover:bg-zinc-800 hover:text-emerald-300 lg:inline-flex"
-                  >
-                    <PanelLeftOpen className="h-4 w-4 text-emerald-400" />
-                    Contents
-                  </button>
-                )}
-
-                <ContentToggle />
-              </div>
+              )}
             </div>
 
             <Outlet />
