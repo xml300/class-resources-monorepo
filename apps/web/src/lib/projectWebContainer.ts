@@ -180,10 +180,92 @@ export async function updateMountedProjectFile(
   if (!mountedOnce) return;
   try {
     const wc = await getProjectContainer();
+    const parts = relativePath.split("/").filter(Boolean);
+    if (parts.length > 1) {
+      await wc.fs.mkdir(`${PROJECT_DIR}/${parts.slice(0, -1).join("/")}`, {
+        recursive: true,
+      });
+    }
     await wc.fs.writeFile(`${PROJECT_DIR}/${relativePath}`, content);
   } catch {
     // Ignore if container isn't mounted yet
   }
+}
+
+export async function deleteMountedProjectPath(
+  relativePath: string
+): Promise<void> {
+  if (!mountedOnce) return;
+  try {
+    const wc = await getProjectContainer();
+    await wc.fs.rm(`${PROJECT_DIR}/${relativePath}`, {
+      recursive: true,
+      force: true,
+    });
+  } catch {
+    // Ignore if path doesn't exist in container
+  }
+}
+
+export async function runCommandInProjectWebContainer(
+  files: Array<{ path: string; content: string }>,
+  commandLine: string,
+  onOutput: (chunk: string) => void
+): Promise<{ exitCode: number; updatedPackageJson?: string }> {
+  const wc = await getProjectContainer();
+
+  if (!mountedOnce) {
+    try {
+      await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
+    } catch {
+      // ignore
+    }
+    const tree = buildFileSystemTree(files);
+    await wc.mount(tree, { mountPoint: PROJECT_DIR });
+    mountedOnce = true;
+  } else {
+    // Sync current in-memory files into the container before running command
+    for (const file of files) {
+      await updateMountedProjectFile(file.path, file.content);
+    }
+  }
+
+  const trimmed = commandLine.trim();
+  if (!trimmed) return { exitCode: 0 };
+
+  const [cmd, args] = splitCommand(trimmed);
+  onOutput(`$ ${trimmed}\n`);
+
+  const proc = await wc.spawn(cmd, args, { cwd: PROJECT_DIR });
+  proc.output.pipeTo(
+    new WritableStream({
+      write(chunk) {
+        onOutput(stripAnsi(chunk));
+      },
+    })
+  );
+
+  const exitCode = await proc.exit;
+
+  // If npm install/uninstall updated package.json, read it back so the editor stays in sync
+  let updatedPackageJson: string | undefined;
+  if (cmd === "npm" && (args[0] === "install" || args[0] === "i" || args[0] === "uninstall" || args[0] === "rm")) {
+    try {
+      const nextPkg = await wc.fs.readFile(`${PROJECT_DIR}/package.json`, "utf-8");
+      const currentPkg = files.find((f) => f.path === "package.json")?.content;
+      if (nextPkg && nextPkg !== currentPkg) {
+        updatedPackageJson = nextPkg;
+        lastInstalledDepsSignature = getPackageDepsSignature([
+          ...files.filter((f) => f.path !== "package.json"),
+          { path: "package.json", content: nextPkg },
+        ]);
+      }
+    } catch {
+      // ignore if package.json doesn't exist
+    }
+  }
+
+  return { exitCode, updatedPackageJson };
 }
 
 export async function runProjectInWebContainer(

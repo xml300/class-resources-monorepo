@@ -11,7 +11,6 @@ import {
   ExternalLink,
   FileText,
   Play,
-  RefreshCw,
   RotateCcw,
   Sparkles,
 } from "lucide-react";
@@ -22,7 +21,7 @@ import {
 } from "@repo/shared";
 import { api } from "../lib/api";
 import { useDays } from "../context/DaysContext";
-import { MarkdownContent } from "../components/MarkdownContent";
+import { ProjectWorkspace } from "../components/ProjectWorkspace";
 import { StudentSidebar } from "../layouts/StudentLayout";
 
 const DIFFICULTY_STYLES: Record<ProjectDifficulty, string> = {
@@ -287,134 +286,86 @@ export function ProjectDetailPage() {
         )}
       </StudentSidebar>
 
-      <div>
-        <Link
-          to={
-            project.day
-              ? `/?day=${project.day.dayNumber}#section-projects`
-              : "/"
-          }
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          {project.day
-            ? `Back to Day ${project.day.dayNumber}`
-            : "Back to Class Resources"}
-        </Link>
-      </div>
+      {/* Compact Borderless Project Header */}
+      <div className="space-y-2 border-b border-zinc-800/80 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <Link
+              to={
+                project.day
+                  ? `/?day=${project.day.dayNumber}#section-projects`
+                  : "/"
+              }
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-emerald-700/70 hover:text-emerald-300"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {project.day ? `Day ${project.day.dayNumber}` : "Back"}
+            </Link>
 
-      {/* Metadata Header */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 sm:p-8">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span
-            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${DIFFICULTY_STYLES[project.difficulty]}`}
-          >
-            {PROJECT_DIFFICULTY_LABELS[project.difficulty]}
-          </span>
-          {project.day && (
-            <span className="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-0.5 text-xs font-medium text-zinc-200">
-              Day {project.day.dayNumber}: {project.day.title}
+            <h1 className="truncate text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
+              {project.title}
+            </h1>
+
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${DIFFICULTY_STYLES[project.difficulty]}`}
+            >
+              {PROJECT_DIFFICULTY_LABELS[project.difficulty]}
             </span>
-          )}
-          {project.estimatedMinutes && (
-            <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
-              <Clock className="h-3.5 w-3.5" />
-              ~{project.estimatedMinutes} min
-            </span>
-          )}
-          {project.dueDate && (
-            <span className="inline-flex items-center gap-1 text-xs text-amber-300">
-              <Calendar className="h-3.5 w-3.5" />
-              Due{" "}
-              {new Date(project.dueDate).toLocaleDateString(undefined, {
-                weekday: "short",
-                month: "short",
-                day: "numeric",
+
+            {project.estimatedMinutes && (
+              <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
+                <Clock className="h-3.5 w-3.5" />~{project.estimatedMinutes} min
+              </span>
+            )}
+
+            {project.dueDate && (
+              <span className="inline-flex items-center gap-1 text-xs text-amber-300">
+                <Calendar className="h-3.5 w-3.5" />
+                Due{" "}
+                {new Date(project.dueDate).toLocaleDateString(undefined, {
+                  month: "short",
+                  day: "numeric",
+                })}
+              </span>
+            )}
+          </div>
+
+          {artifacts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {artifacts.map((art) => {
+                const Icon = art.icon;
+                return (
+                  <a
+                    key={art.label}
+                    href={art.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={art.sub}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-200"
+                  >
+                    <Icon className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>{art.label.split(" ")[0]}</span>
+                    <ExternalLink className="h-3 w-3 opacity-60" />
+                  </a>
+                );
               })}
-            </span>
+            </div>
           )}
         </div>
 
-        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
-          {project.title}
-        </h1>
         {project.summary && (
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-zinc-300">
+          <p className="max-w-3xl text-xs leading-relaxed text-zinc-400 sm:text-sm">
             {project.summary}
           </p>
         )}
-
-        {project.tags.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            {project.tags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 text-xs font-medium text-zinc-300"
-              >
-                {tag}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Links & Artifacts Dock */}
-        {artifacts.length > 0 && (
-          <div className="mt-6 grid grid-cols-1 gap-3 border-t border-zinc-800 pt-6 sm:grid-cols-2 lg:grid-cols-3">
-            {artifacts.map((art) => {
-              const Icon = art.icon;
-              return (
-                <a
-                  key={art.label}
-                  href={art.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition hover:brightness-110 ${art.accent}`}
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">
-                        {art.label}
-                      </p>
-                      <p className="truncate text-xs opacity-75">{art.sub}</p>
-                    </div>
-                  </div>
-                  <ExternalLink className="h-4 w-4 shrink-0 opacity-70" />
-                </a>
-              );
-            })}
-          </div>
-        )}
       </div>
 
-      {/* Rich Content */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 sm:p-8">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-            Project Brief & Instructions
-          </h2>
-          <button
-            type="button"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing}
-            title="Refresh project instructions"
-            aria-label="Refresh project instructions"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:bg-emerald-950/60 hover:text-emerald-200 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
-            />
-            Refresh
-          </button>
-        </div>
-        {project.instructions ? (
-          <MarkdownContent content={project.instructions} />
-        ) : (
-          <p className="text-sm text-zinc-500 italic">
-            No detailed instructions provided for this project yet.
-          </p>
-        )}
-      </div>
+      {/* Interactive On-Site Project IDE */}
+      <ProjectWorkspace
+        project={project}
+        refreshingInstructions={refreshing}
+        onRefreshInstructions={() => void handleRefresh()}
+      />
     </div>
   );
 }
