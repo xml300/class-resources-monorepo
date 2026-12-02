@@ -290,19 +290,7 @@ export function ProjectDetailPage() {
       <div className="space-y-2 border-b border-zinc-800/80 pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <Link
-              to={
-                project.day
-                  ? `/?day=${project.day.dayNumber}#section-projects`
-                  : "/"
-              }
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-emerald-700/70 hover:text-emerald-300"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              {project.day ? `Day ${project.day.dayNumber}` : "Back"}
-            </Link>
-
-            <h1 className="truncate text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
+            <h1 className="break-words text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
               {project.title}
             </h1>
 
