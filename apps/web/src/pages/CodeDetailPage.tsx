@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
-  ArrowRight,
   Code2,
   ExternalLink,
   FileCode2,
@@ -87,18 +86,6 @@ export function CodeDetailPage() {
       active = false;
     };
   }, [id]);
-
-  const { prevItem, nextItem } = useMemo(() => {
-    if (!resource || allCode.length === 0) {
-      return { prevItem: null, nextItem: null };
-    }
-    const idx = allCode.findIndex((c) => c.id === resource.id);
-    if (idx === -1) return { prevItem: null, nextItem: null };
-    return {
-      prevItem: idx > 0 ? allCode[idx - 1] : null,
-      nextItem: idx < allCode.length - 1 ? allCode[idx + 1] : null,
-    };
-  }, [allCode, resource]);
 
   if (loading) {
     return (
@@ -211,15 +198,7 @@ export function CodeDetailPage() {
       <div className="space-y-2 border-b border-zinc-800/80 pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <Link
-              to={`/?day=${resource.day.dayNumber}#section-code`}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-emerald-700/70 hover:text-emerald-300"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Day {resource.day.dayNumber}
-            </Link>
-
-            <h1 className="truncate text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
+            <h1 className="break-words text-lg font-bold tracking-tight text-zinc-100 sm:text-xl">
               {resource.title}
             </h1>
 
@@ -241,56 +220,17 @@ export function CodeDetailPage() {
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {resource.url && !isCodeFolder && (
-              <a
-                href={resource.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Source
-              </a>
-            )}
-
-            {(prevItem || nextItem) && (
-              <div className="flex items-center gap-1">
-                {prevItem ? (
-                  <Link
-                    to={`/code/${prevItem.id}`}
-                    title={`Previous: ${prevItem.title}`}
-                    aria-label={`Previous: ${prevItem.title}`}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-300"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Prev</span>
-                  </Link>
-                ) : (
-                  <span className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-zinc-800/60 bg-zinc-900/40 px-2 py-1 text-xs font-medium text-zinc-600">
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Prev</span>
-                  </span>
-                )}
-                {nextItem ? (
-                  <Link
-                    to={`/code/${nextItem.id}`}
-                    title={`Next: ${nextItem.title}`}
-                    aria-label={`Next: ${nextItem.title}`}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-300"
-                  >
-                    <span className="hidden sm:inline">Next</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                ) : (
-                  <span className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-zinc-800/60 bg-zinc-900/40 px-2 py-1 text-xs font-medium text-zinc-600">
-                    <span className="hidden sm:inline">Next</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+          {resource.url && !isCodeFolder && (
+            <a
+              href={resource.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Source
+            </a>
+          )}
         </div>
 
         {resource.description && (
