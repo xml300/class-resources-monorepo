@@ -293,6 +293,9 @@ export async function runProjectInWebContainer(
   const depsSignature = getPackageDepsSignature(files);
   const canReuseNodeModules =
     depsSignature !== null && depsSignature === lastInstalledDepsSignature;
+  if (!canReuseNodeModules) {
+    lastInstalledDepsSignature = null;
+  }
 
   await perf.measure("cleanupMs", async () => {
     try {
