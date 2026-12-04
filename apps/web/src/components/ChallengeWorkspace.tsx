@@ -26,6 +26,7 @@ import {
   type ExecutionResult,
   type RunnerStatus,
 } from "../lib/webcontainerRunner";
+import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { CodeBlock } from "./CodeBlock";
 import { CodeMirrorEditor } from "./CodeMirrorEditor";
 import { MarkdownContent } from "./MarkdownContent";
@@ -101,7 +102,11 @@ export function ChallengeWorkspace({
   const [leftTab, setLeftTab] = useState<LeftTab>("instructions");
   const [solutionRevealed, setSolutionRevealed] = useState<boolean>(false);
   const [runnerStatus, setRunnerStatus] = useState<RunnerStatus>("idle");
-  const [streamingOutput, setStreamingOutput] = useState<string>("");
+  const {
+    output: streamingOutput,
+    append: appendStreamingOutput,
+    clear: clearStreamingOutput,
+  } = useBatchedConsole();
   const [result, setResult] = useState<ExecutionResult | null>(null);
   const [outputView, setOutputView] = useState<"results" | "console">("results");
 
@@ -125,7 +130,7 @@ export function ChallengeWorkspace({
     setLeftTab("instructions");
     setSolutionRevealed(false);
     setResult(null);
-    setStreamingOutput("");
+    clearStreamingOutput();
     setOutputView("results");
   }, [
     resourceId,
@@ -133,6 +138,7 @@ export function ChallengeWorkspace({
     parsed.starterCode,
     parsed.defaultArgs,
     parsed.entryFilename,
+    clearStreamingOutput,
   ]);
 
   const handleCodeChange = useCallback(
@@ -147,7 +153,7 @@ export function ChallengeWorkspace({
     clearDraft(resourceId, sectionId);
     setCode(parsed.starterCode);
     setResult(null);
-    setStreamingOutput("");
+    clearStreamingOutput();
   };
 
   const hasTests = Boolean(parsed.sampleTests || parsed.attemptTests);
@@ -159,7 +165,7 @@ export function ChallengeWorkspace({
   const execute = useCallback(
     async (mode: "run" | "sample-test" | "attempt") => {
       if (isBusy) return;
-      setStreamingOutput("");
+      clearStreamingOutput();
       setResult(null);
       if (mode === "run") {
         setOutputView("console");
@@ -183,7 +189,7 @@ export function ChallengeWorkspace({
         cliArgs,
         onStatus: setRunnerStatus,
         onOutputChunk: (chunk) => {
-          setStreamingOutput((prev) => prev + chunk);
+          appendStreamingOutput(chunk);
         },
       });
 
@@ -202,6 +208,8 @@ export function ChallengeWorkspace({
       code,
       cliArgs,
       onPassed,
+      clearStreamingOutput,
+      appendStreamingOutput,
     ]
   );
 

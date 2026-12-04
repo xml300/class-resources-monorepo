@@ -51,6 +51,7 @@ import {
   type ProjectRunnerPhase,
 } from "../lib/projectWebContainer";
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
+import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { triggerZipDownload } from "../lib/zipDownload";
 
 interface WorkspaceFile {
@@ -451,7 +452,11 @@ export function ProjectWorkspace({
   );
   const [phase, setPhase] = useState<ProjectRunnerPhase>("idle");
   const [phaseDetail, setPhaseDetail] = useState<string>("");
-  const [consoleOutput, setConsoleOutput] = useState<string>("");
+  const {
+    output: consoleOutput,
+    append: appendConsoleOutput,
+    clear: clearConsoleOutput,
+  } = useBatchedConsole();
   const [commandInput, setCommandInput] = useState("");
   const [runningCommand, setRunningCommand] = useState(false);
   const [servers, setServers] = useState<ActiveServerInfo[]>([]);
@@ -460,7 +465,7 @@ export function ProjectWorkspace({
     "console"
   );
 
-  const consoleEndRef = useRef<HTMLDivElement | null>(null);
+  const consoleContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Reload workspace if project changes
   useEffect(() => {
@@ -471,7 +476,7 @@ export function ProjectWorkspace({
     setConfirmReset(false);
     setServers([]);
     setSelectedPort(null);
-    setConsoleOutput("");
+    clearConsoleOutput();
     setPhase("idle");
     void stopProjectExecution();
     if (wcSupport.supported) {
@@ -504,7 +509,10 @@ export function ProjectWorkspace({
 
   // Auto-scroll console
   useEffect(() => {
-    consoleEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = consoleContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [consoleOutput]);
 
   const tree = useMemo(
@@ -520,14 +528,46 @@ export function ProjectWorkspace({
     [workspace.activeFile, workspace.files]
   );
 
-  const detectedEndpoints = useMemo(
-    () => detectApiEndpoints(workspace.files),
-    [workspace.files]
-  );
-  const likelyApi = useMemo(
-    () => isLikelyApiProject(workspace.files),
-    [workspace.files]
-  );
+  const [apiMeta, setApiMeta] = useState(() => ({
+    endpoints: detectApiEndpoints(workspace.files),
+    likelyApi: isLikelyApiProject(workspace.files),
+  }));
+  const didInitApiMetaRef = useRef(false);
+  const lastProjectIdRef = useRef(project.id);
+  const pendingSwitchFromFilesRef = useRef<WorkspaceFile[] | null>(null);
+
+  useEffect(() => {
+    if (!didInitApiMetaRef.current) {
+      didInitApiMetaRef.current = true;
+      return;
+    }
+    if (lastProjectIdRef.current !== project.id) {
+      lastProjectIdRef.current = project.id;
+      pendingSwitchFromFilesRef.current = workspace.files;
+      return;
+    }
+
+    const recompute = () => {
+      setApiMeta({
+        endpoints: detectApiEndpoints(workspace.files),
+        likelyApi: isLikelyApiProject(workspace.files),
+      });
+    };
+
+    if (
+      pendingSwitchFromFilesRef.current !== null &&
+      workspace.files !== pendingSwitchFromFilesRef.current
+    ) {
+      pendingSwitchFromFilesRef.current = null;
+      recompute();
+      return;
+    }
+    const timer = window.setTimeout(recompute, 250);
+    return () => window.clearTimeout(timer);
+  }, [project.id, workspace.files]);
+
+  const detectedEndpoints = apiMeta.endpoints;
+  const likelyApi = apiMeta.likelyApi;
 
   const activeServer = useMemo(
     () => servers.find((s) => s.port === selectedPort) ?? servers[0] ?? null,
@@ -703,7 +743,7 @@ export function ProjectWorkspace({
     });
     setServers([]);
     setSelectedPort(null);
-    setConsoleOutput("");
+    clearConsoleOutput();
     setPhase("idle");
     setConfirmReset(false);
   };
@@ -719,8 +759,9 @@ export function ProjectWorkspace({
     if (!wcSupport.supported) return;
     setServers([]);
     setSelectedPort(null);
-    setConsoleOutput("");
+    clearConsoleOutput();
     setOutputTab("console");
+    const isApi = isLikelyApiProject(workspace.files);
 
     try {
       await runProjectInWebContainer(workspace.files, selectedRunCmd, {
@@ -729,7 +770,7 @@ export function ProjectWorkspace({
           setPhaseDetail(detail ?? "");
         },
         onOutput: (chunk) => {
-          setConsoleOutput((prev) => prev + chunk);
+          appendConsoleOutput(chunk);
         },
         onServerReady: (url, port) => {
           setServers((prev) => {
@@ -739,27 +780,32 @@ export function ProjectWorkspace({
               : [...prev, { port, url }];
           });
           setSelectedPort((prev) => prev ?? port);
-          setOutputTab(likelyApi ? "api" : "preview");
+          setOutputTab(isApi ? "api" : "preview");
         },
         onExit: (code) => {
-          setConsoleOutput((prev) => `${prev}\n[Process exited with code ${code}]\n`);
+          appendConsoleOutput(`\n[Process exited with code ${code}]\n`);
         },
       });
     } catch (err) {
       setPhase("error");
       setPhaseDetail(err instanceof Error ? err.message : "Run failed");
-      setConsoleOutput(
-        (prev) =>
-          `${prev}\nError: ${err instanceof Error ? err.message : "Execution failed"}\n`
+      appendConsoleOutput(
+        `\nError: ${err instanceof Error ? err.message : "Execution failed"}\n`
       );
     }
-  }, [wcSupport.supported, workspace.files, selectedRunCmd, likelyApi]);
+  }, [
+    wcSupport.supported,
+    workspace.files,
+    selectedRunCmd,
+    clearConsoleOutput,
+    appendConsoleOutput,
+  ]);
 
   const handleStop = async () => {
     await stopProjectExecution();
     setPhase("exited");
     setPhaseDetail("Stopped");
-    setConsoleOutput((prev) => `${prev}\n[Stopped]\n`);
+    appendConsoleOutput("\n[Stopped]\n");
   };
 
   const handleRunCustomCommand = async (e: FormEvent) => {
@@ -773,7 +819,7 @@ export function ProjectWorkspace({
     try {
       const { exitCode, updatedPackageJson } =
         await runCommandInProjectWebContainer(workspace.files, cmd, (chunk) => {
-          setConsoleOutput((prev) => prev + chunk);
+          appendConsoleOutput(chunk);
         });
       if (updatedPackageJson) {
         setWorkspace((prev) => {
@@ -793,11 +839,10 @@ export function ProjectWorkspace({
           };
         });
       }
-      setConsoleOutput((prev) => `${prev}[Exit code ${exitCode}]\n`);
+      appendConsoleOutput(`[Exit code ${exitCode}]\n`);
     } catch (err) {
-      setConsoleOutput(
-        (prev) =>
-          `${prev}Error: ${err instanceof Error ? err.message : "Command failed"}\n`
+      appendConsoleOutput(
+        `Error: ${err instanceof Error ? err.message : "Command failed"}\n`
       );
     } finally {
       setRunningCommand(false);
@@ -1338,7 +1383,7 @@ export function ProjectWorkspace({
               {outputTab === "console" && consoleOutput && (
                 <button
                   type="button"
-                  onClick={() => setConsoleOutput("")}
+                  onClick={clearConsoleOutput}
                   className="text-[11px] text-zinc-500 transition hover:text-zinc-200"
                 >
                   Clear
@@ -1360,7 +1405,10 @@ export function ProjectWorkspace({
 
           {outputTab === "console" && (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-xs leading-relaxed text-zinc-300 whitespace-pre-wrap">
+              <div
+                ref={consoleContainerRef}
+                className="flex-1 overflow-y-auto px-3 py-2 font-mono text-xs leading-relaxed text-zinc-300 whitespace-pre-wrap"
+              >
                 {consoleOutput || (
                   <span className="text-zinc-600">
                     Click Run above or execute a command below (e.g.{" "}
@@ -1368,7 +1416,6 @@ export function ProjectWorkspace({
                     <code className="text-zinc-400">node index.js</code>).
                   </span>
                 )}
-                <div ref={consoleEndRef} />
               </div>
 
               {/* Free-form Command Runner */}

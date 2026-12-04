@@ -41,6 +41,7 @@ import {
   type ProjectRunnerPhase,
 } from "../lib/projectWebContainer";
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
+import { useBatchedConsole } from "../lib/useBatchedConsole";
 
 interface CodeFolderWorkspaceProps {
   resource: ResourceWithDayDTO;
@@ -174,7 +175,11 @@ export function CodeFolderWorkspace({
   const [runCommand, setRunCommand] = useState(defaultRunCmd);
   const [phase, setPhase] = useState<ProjectRunnerPhase>("idle");
   const [phaseDetail, setPhaseDetail] = useState<string>("");
-  const [consoleOutput, setConsoleOutput] = useState<string>("");
+  const {
+    output: consoleOutput,
+    append: appendConsoleOutput,
+    clear: clearConsoleOutput,
+  } = useBatchedConsole();
   const [servers, setServers] = useState<ActiveServerInfo[]>([]);
   const [selectedPort, setSelectedPort] = useState<number | null>(null);
   const [previewPath, setPreviewPath] = useState<string>("/");
@@ -186,7 +191,7 @@ export function CodeFolderWorkspace({
   const [copiedFile, setCopiedFile] = useState(false);
   const [copiedClone, setCopiedClone] = useState(false);
 
-  const consoleEndRef = useRef<HTMLDivElement | null>(null);
+  const consoleContainerRef = useRef<HTMLDivElement | null>(null);
 
   const wcSupport = useMemo(() => isWebContainerSupported(), []);
 
@@ -206,13 +211,13 @@ export function CodeFolderWorkspace({
     setRunCommand(defaultRunCmd);
     setPhase("idle");
     setPhaseDetail("");
-    setConsoleOutput("");
+    clearConsoleOutput();
     setServers([]);
     setSelectedPort(null);
     setPreviewPath("/");
     setPreviewPathInput("/");
     setBottomTab("console");
-  }, [resource.id, files, defaultRunCmd]);
+  }, [resource.id, files, defaultRunCmd, clearConsoleOutput]);
 
   useEffect(() => {
     if (!wcSupport.supported) return;
@@ -228,7 +233,10 @@ export function CodeFolderWorkspace({
   }, [resource.id]);
 
   useEffect(() => {
-    consoleEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = consoleContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [consoleOutput]);
 
   const originalMap = useMemo(
@@ -246,15 +254,42 @@ export function CodeFolderWorkspace({
     [files, editedMap]
   );
 
-  const detectedEndpoints = useMemo(
-    () => detectApiEndpoints(currentFiles),
-    [currentFiles]
-  );
+  const [apiMeta, setApiMeta] = useState(() => ({
+    endpoints: detectApiEndpoints(currentFiles),
+    likelyApi: isLikelyApiProject(currentFiles),
+  }));
+  const didInitApiMetaRef = useRef(false);
+  const lastResourceIdRef = useRef(resource.id);
+  const lastPropFilesRef = useRef(files);
 
-  const likelyApi = useMemo(
-    () => isLikelyApiProject(currentFiles),
-    [currentFiles]
-  );
+  useEffect(() => {
+    if (!didInitApiMetaRef.current) {
+      didInitApiMetaRef.current = true;
+      return;
+    }
+    const isContextSwitch =
+      lastResourceIdRef.current !== resource.id ||
+      lastPropFilesRef.current !== files;
+    lastResourceIdRef.current = resource.id;
+    lastPropFilesRef.current = files;
+
+    const recompute = () => {
+      setApiMeta({
+        endpoints: detectApiEndpoints(currentFiles),
+        likelyApi: isLikelyApiProject(currentFiles),
+      });
+    };
+
+    if (isContextSwitch) {
+      recompute();
+      return;
+    }
+    const timer = window.setTimeout(recompute, 250);
+    return () => window.clearTimeout(timer);
+  }, [resource.id, files, currentFiles]);
+
+  const detectedEndpoints = apiMeta.endpoints;
+  const likelyApi = apiMeta.likelyApi;
 
   const activeServer = useMemo(
     () => servers.find((s) => s.port === selectedPort) ?? servers[0] ?? null,
@@ -313,7 +348,7 @@ export function CodeFolderWorkspace({
   );
 
   const handleRun = useCallback(async () => {
-    setConsoleOutput("");
+    clearConsoleOutput();
     setServers([]);
     setSelectedPort(null);
     setPreviewPath("/");
@@ -330,7 +365,7 @@ export function CodeFolderWorkspace({
             setPhaseDetail(detail ?? "");
           },
           onOutput: (chunk) => {
-            setConsoleOutput((prev) => prev + chunk);
+            appendConsoleOutput(chunk);
           },
           onServerReady: (url, port) => {
             setServers((prev) => {
@@ -350,9 +385,9 @@ export function CodeFolderWorkspace({
         err instanceof Error ? err.message : "Failed to run project in browser";
       setPhase("error");
       setPhaseDetail(msg);
-      setConsoleOutput((prev) => `${prev}\nError: ${msg}\n`);
+      appendConsoleOutput(`\nError: ${msg}\n`);
     }
-  }, [currentFiles, runCommand]);
+  }, [currentFiles, runCommand, clearConsoleOutput, appendConsoleOutput]);
 
   const handleStop = useCallback(async () => {
     await stopProjectExecution();
@@ -693,7 +728,7 @@ export function CodeFolderWorkspace({
             {bottomTab === "console" && consoleOutput && (
               <button
                 type="button"
-                onClick={() => setConsoleOutput("")}
+                onClick={clearConsoleOutput}
                 title="Clear console"
                 className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
               >
@@ -716,7 +751,10 @@ export function CodeFolderWorkspace({
         </div>
 
         {bottomTab === "console" ? (
-          <div className="h-56 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-zinc-200">
+          <div
+            ref={consoleContainerRef}
+            className="h-56 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-zinc-200"
+          >
             {consoleOutput ? (
               <pre className="whitespace-pre-wrap break-words">
                 {consoleOutput}
@@ -728,7 +766,6 @@ export function CodeFolderWorkspace({
                 appear here.
               </p>
             )}
-            <div ref={consoleEndRef} />
           </div>
         ) : bottomTab === "api" ? (
           <ApiPreviewPanel
