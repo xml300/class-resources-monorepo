@@ -99,15 +99,46 @@ let activeStaticServerSeq = 0;
 let activeStaticServerCallbacks: ProjectRunCallbacks | null = null;
 let activeServerListenerUnsub: (() => void) | null = null;
 let lastInstalledDepsSignature: string | null = null;
+let lastPkgModuleConfig: string | null = null;
 
 const mountedFiles = new Map<string, string>();
 const knownDirs = new Set<string>();
 const pendingWrites = new Map<string, string>();
 const pendingWriteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlightWrites = new Map<string, Promise<void>>();
+const knownPortUrls = new Map<number, string>();
+const portUrlListenerAttached = new WeakSet<WebContainer>();
 
 async function getProjectContainer(): Promise<WebContainer> {
-  return bootSharedWebContainer();
+  const wc = await bootSharedWebContainer();
+  if (!portUrlListenerAttached.has(wc)) {
+    portUrlListenerAttached.add(wc);
+    wc.on("server-ready", (port, url) => {
+      knownPortUrls.set(port, url);
+    });
+  }
+  return wc;
+}
+
+function getPackageModuleConfig(
+  files: Array<{ path: string; content: string }>
+): string | null {
+  const pkg = files.find((f) => normalizeRelPath(f.path) === "package.json");
+  if (!pkg) return null;
+  try {
+    const parsed = JSON.parse(pkg.content) as {
+      type?: unknown;
+      exports?: unknown;
+      imports?: unknown;
+    };
+    return JSON.stringify({
+      type: parsed.type ?? null,
+      exports: parsed.exports ?? null,
+      imports: parsed.imports ?? null,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function normalizeRelPath(p: string): string {
@@ -291,7 +322,19 @@ async function syncProjectFiles(
     await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
     const cleanupMs = performance.now() - cleanupStart;
     const mountStart = performance.now();
-    await wc.mount(buildFileSystemTree(normFiles), { mountPoint: PROJECT_DIR });
+    const mountWork: Promise<unknown>[] = [
+      wc.mount(buildFileSystemTree(normFiles), { mountPoint: PROJECT_DIR }),
+    ];
+    if (!projectWorkerScriptMounted.has(wc)) {
+      mountWork.push(
+        wc.fs
+          .writeFile(PROJECT_WORKER_SCRIPT_PATH, PROJECT_WORKER_SCRIPT)
+          .then(() => {
+            projectWorkerScriptMounted.add(wc);
+          })
+      );
+    }
+    await Promise.all(mountWork);
     mountedFiles.clear();
     knownDirs.clear();
     for (const f of normFiles) {
@@ -429,6 +472,740 @@ export async function flushPendingProjectWrites(): Promise<void> {
   }
 }
 
+const PROJECT_WORKER_SCRIPT_PATH = "__project_worker__.mjs";
+const PW_READY_TOKEN = "__PW_READY__";
+const PW_UNSUPPORTED_TOKEN = "__PW_UNSUPPORTED__";
+const PW_LISTEN_PREFIX = "__PW_LISTEN__:";
+const PW_DONE_PREFIX = "__PW_DONE__:";
+const PW_STOPPED_PREFIX = "__PW_STOPPED__:";
+const PW_REQ_BEGIN_PREFIX = "__PW_REQ_B__:";
+const PW_REQ_END_PREFIX = "__PW_REQ_E__:";
+
+const PROJECT_WORKER_SCRIPT = `
+import path from "node:path";
+import net from "node:net";
+import vm from "node:vm";
+import modulePkg, { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+
+const READY_TOKEN = ${JSON.stringify(PW_READY_TOKEN)};
+const UNSUPPORTED_TOKEN = ${JSON.stringify(PW_UNSUPPORTED_TOKEN)};
+const LISTEN_PREFIX = ${JSON.stringify(PW_LISTEN_PREFIX)};
+const DONE_PREFIX = ${JSON.stringify(PW_DONE_PREFIX)};
+const STOPPED_PREFIX = ${JSON.stringify(PW_STOPPED_PREFIX)};
+const REQ_BEGIN_PREFIX = ${JSON.stringify(PW_REQ_BEGIN_PREFIX)};
+const REQ_END_PREFIX = ${JSON.stringify(PW_REQ_END_PREFIX)};
+
+const origStdoutWrite = process.stdout.write.bind(process.stdout);
+const origExit = process.exit.bind(process);
+const origSetTimeout = globalThis.setTimeout;
+const origClearTimeout = globalThis.clearTimeout;
+const origSetInterval = globalThis.setInterval;
+const origClearInterval = globalThis.clearInterval;
+
+const registerHooksFn = modulePkg && modulePkg.registerHooks;
+if (typeof registerHooksFn !== "function") {
+  origStdoutWrite("\\n" + UNSUPPORTED_TOKEN + "\\n");
+  origExit(0);
+}
+
+const baseCwd = process.cwd();
+const absProjectDir = path.resolve(baseCwd, "project");
+const projectUrlPrefix = pathToFileURL(absProjectDir).href + "/";
+const projectRequire = createRequire(path.join(absProjectDir, "__wc_entry__.cjs"));
+
+let currentEpoch = 0;
+
+registerHooksFn({
+  resolve(specifier, context, nextResolve) {
+    const res = nextResolve(specifier, context);
+    if (
+      currentEpoch > 0 &&
+      res &&
+      typeof res.url === "string" &&
+      res.url.startsWith(projectUrlPrefix) &&
+      !res.url.includes("/node_modules/")
+    ) {
+      const cleanUrl = res.url.split("?")[0];
+      return {
+        ...res,
+        url: cleanUrl + "?__wc_epoch=" + currentEpoch,
+      };
+    }
+    return res;
+  },
+});
+
+class ExitSignal extends Error {
+  constructor(code) {
+    super("EXIT_" + code);
+    this.exitCode = code;
+  }
+}
+
+let activeRun = null;
+const activeServers = new Set();
+const pendingTimers = new Set();
+const activeIntervals = new Set();
+const timerById = new Map();
+const intervalById = new Map();
+
+function checkIdle() {
+  const run = activeRun;
+  if (!run || !run.topLevelDone || run.finished) return;
+  if (activeServers.size === 0 && pendingTimers.size === 0 && activeIntervals.size === 0) {
+    void cleanupHandlesAndFinish(run, Number(process.exitCode) || 0, false);
+  }
+}
+
+const origServerListen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (...args) {
+  const srv = this;
+  if (activeRun && !activeServers.has(srv)) {
+    activeServers.add(srv);
+    const runAtListen = activeRun;
+    srv.once("close", () => {
+      activeServers.delete(srv);
+      queueMicrotask(checkIdle);
+    });
+    srv.once("error", () => {
+      if (!srv.listening) {
+        activeServers.delete(srv);
+        queueMicrotask(checkIdle);
+      }
+    });
+    srv.once("listening", () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === "object" ? addr.port : null;
+      if (activeRun === runAtListen && !runAtListen.finished && port) {
+        origStdoutWrite("\\n" + LISTEN_PREFIX + runAtListen.runId + ":" + port + "\\n");
+      }
+    });
+  }
+  return origServerListen.apply(this, args);
+};
+
+globalThis.setTimeout = function (fn, delay, ...args) {
+  if (!activeRun || activeRun.finished || typeof fn !== "function") {
+    return origSetTimeout.call(globalThis, fn, delay, ...args);
+  }
+  let id;
+  const entry = {
+    get id() {
+      return id;
+    },
+    unrefd: false,
+  };
+  const wrapped = (...cbArgs) => {
+    pendingTimers.delete(entry);
+    if (id !== undefined) timerById.delete(id);
+    try {
+      return fn(...cbArgs);
+    } finally {
+      queueMicrotask(checkIdle);
+    }
+  };
+  id = origSetTimeout.call(globalThis, wrapped, delay, ...args);
+  pendingTimers.add(entry);
+  timerById.set(id, entry);
+  if (id && typeof id === "object") {
+    if (typeof id.unref === "function") {
+      const origUnref = id.unref.bind(id);
+      id.unref = () => {
+        entry.unrefd = true;
+        pendingTimers.delete(entry);
+        queueMicrotask(checkIdle);
+        return origUnref();
+      };
+    }
+    if (typeof id.ref === "function") {
+      const origRef = id.ref.bind(id);
+      id.ref = () => {
+        if (entry.unrefd) {
+          entry.unrefd = false;
+          pendingTimers.add(entry);
+        }
+        return origRef();
+      };
+    }
+  }
+  return id;
+};
+
+globalThis.clearTimeout = function (id) {
+  const entry = timerById.get(id);
+  if (entry) {
+    timerById.delete(id);
+    pendingTimers.delete(entry);
+    queueMicrotask(checkIdle);
+  }
+  return origClearTimeout.call(globalThis, id);
+};
+
+globalThis.setInterval = function (fn, delay, ...args) {
+  if (!activeRun || activeRun.finished || typeof fn !== "function") {
+    return origSetInterval.call(globalThis, fn, delay, ...args);
+  }
+  let id;
+  const entry = {
+    get id() {
+      return id;
+    },
+    unrefd: false,
+  };
+  id = origSetInterval.call(globalThis, fn, delay, ...args);
+  activeIntervals.add(entry);
+  intervalById.set(id, entry);
+  if (id && typeof id === "object") {
+    if (typeof id.unref === "function") {
+      const origUnref = id.unref.bind(id);
+      id.unref = () => {
+        entry.unrefd = true;
+        activeIntervals.delete(entry);
+        queueMicrotask(checkIdle);
+        return origUnref();
+      };
+    }
+    if (typeof id.ref === "function") {
+      const origRef = id.ref.bind(id);
+      id.ref = () => {
+        if (entry.unrefd) {
+          entry.unrefd = false;
+          activeIntervals.add(entry);
+        }
+        return origRef();
+      };
+    }
+  }
+  return id;
+};
+
+globalThis.clearInterval = function (id) {
+  const entry = intervalById.get(id);
+  if (entry) {
+    intervalById.delete(id);
+    activeIntervals.delete(entry);
+    queueMicrotask(checkIdle);
+  }
+  return origClearInterval.call(globalThis, id);
+};
+
+function restoreRunGlobals(run) {
+  process.exit = origExit;
+  process.exitCode = 0;
+  if (run.savedEnv) {
+    for (const [k, prev] of Object.entries(run.savedEnv)) {
+      if (prev === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = prev;
+      }
+    }
+  }
+}
+
+async function cleanupHandlesAndFinish(run, exitCode, emitStopped) {
+  if (run.finished) return;
+  if (run.finishingPromise) {
+    await run.finishingPromise;
+    return;
+  }
+
+  run.finishingPromise = (async () => {
+    run.finished = true;
+    if (activeRun === run) activeRun = null;
+
+    for (const entry of [...pendingTimers]) {
+      origClearTimeout.call(globalThis, entry.id);
+      timerById.delete(entry.id);
+    }
+    pendingTimers.clear();
+
+    for (const entry of [...activeIntervals]) {
+      origClearInterval.call(globalThis, entry.id);
+      intervalById.delete(entry.id);
+    }
+    activeIntervals.clear();
+
+    const srvs = [...activeServers];
+    activeServers.clear();
+    if (srvs.length > 0) {
+      await Promise.race([
+        Promise.all(
+          srvs.map(
+            (srv) =>
+              new Promise((resolve) => {
+                try {
+                  if (!srv.listening) {
+                    resolve();
+                    return;
+                  }
+                  if (typeof srv.closeAllConnections === "function") {
+                    srv.closeAllConnections();
+                  }
+                  srv.close(() => resolve());
+                } catch {
+                  resolve();
+                }
+              })
+          )
+        ),
+        new Promise((resolve) => origSetTimeout.call(globalThis, resolve, 800)),
+      ]);
+    }
+
+    restoreRunGlobals(run);
+    origStdoutWrite("\\n" + DONE_PREFIX + run.runId + ":" + exitCode + "\\n");
+    if (emitStopped) {
+      origStdoutWrite("\\n" + STOPPED_PREFIX + run.runId + "\\n");
+    }
+  })();
+
+  await run.finishingPromise;
+}
+
+process.on("uncaughtException", (err) => {
+  if (err instanceof ExitSignal) return;
+  const run = activeRun;
+  if (run && !run.finished) {
+    const msg = err && err.stack ? err.stack : String(err);
+    process.stderr.write(msg + "\\n");
+    void cleanupHandlesAndFinish(run, 1, false);
+  }
+});
+
+process.on("unhandledRejection", (reason) => {
+  if (reason instanceof ExitSignal) return;
+  const run = activeRun;
+  if (run && !run.finished) {
+    const msg = reason && reason.stack ? reason.stack : String(reason);
+    process.stderr.write(msg + "\\n");
+    void cleanupHandlesAndFinish(run, 1, false);
+  }
+});
+
+function clearUserRequireCache() {
+  const cache = projectRequire.cache;
+  if (!cache) return;
+  for (const key of Object.keys(cache)) {
+    if (key.startsWith(absProjectDir) && !key.includes("/node_modules/")) {
+      delete cache[key];
+    }
+  }
+}
+
+async function handleRun(job) {
+  if (activeRun && !activeRun.finished) {
+    await cleanupHandlesAndFinish(activeRun, 0, true);
+  }
+
+  currentEpoch += 1;
+  clearUserRequireCache();
+
+  const savedEnv = {};
+  if (job.env && typeof job.env === "object") {
+    for (const [k, v] of Object.entries(job.env)) {
+      savedEnv[k] = Object.prototype.hasOwnProperty.call(process.env, k)
+        ? process.env[k]
+        : undefined;
+      process.env[k] = String(v);
+    }
+  }
+
+  const run = {
+    runId: job.runId,
+    topLevelDone: false,
+    finished: false,
+    finishingPromise: null,
+    savedEnv,
+  };
+  activeRun = run;
+
+  process.chdir(absProjectDir);
+  process.exitCode = 0;
+  process.exit = (code = 0) => {
+    const numeric = Number(code) || 0;
+    if (!run.finished) {
+      void cleanupHandlesAndFinish(run, numeric, false);
+    }
+    throw new ExitSignal(numeric);
+  };
+
+  try {
+    if (job.kind === "eval") {
+      const evalFilename = path.join(absProjectDir, "__wc_eval__.cjs");
+      process.argv = ["node", "-e", ...(job.args || [])];
+      const evalReq = createRequire(evalFilename);
+      const wrappedCode = "(function(require, __filename, __dirname) {\\n" + String(job.code || "") + "\\n})";
+      const fn = vm.runInThisContext(wrappedCode, { filename: evalFilename });
+      fn(evalReq, evalFilename, absProjectDir);
+    } else {
+      const absEntry = path.resolve(absProjectDir, String(job.entryPath || "index.js"));
+      process.argv = ["node", absEntry, ...(job.args || [])];
+      const entryUrl = pathToFileURL(absEntry).href + "?__wc_epoch=" + currentEpoch;
+      await import(entryUrl);
+    }
+
+    run.topLevelDone = true;
+    if (!run.finished) {
+      if (activeServers.size === 0 && pendingTimers.size === 0 && activeIntervals.size === 0) {
+        await cleanupHandlesAndFinish(run, Number(process.exitCode) || 0, false);
+      }
+    }
+  } catch (err) {
+    if (err instanceof ExitSignal) {
+      if (!run.finished) {
+        await cleanupHandlesAndFinish(run, err.exitCode, false);
+      }
+    } else if (!run.finished) {
+      const msg = err && err.stack ? err.stack : String(err);
+      process.stderr.write(msg + "\\n");
+      await cleanupHandlesAndFinish(run, 1, false);
+    }
+  }
+}
+
+let pendingQueue = Promise.resolve();
+let stdinBuf = "";
+let activeReqId = null;
+let activeReqChunks = [];
+
+function dispatchControlMsg(msg) {
+  if (msg.type === "stop") {
+    const run = activeRun;
+    if (run && run.runId === msg.runId && !run.finished) {
+      void cleanupHandlesAndFinish(run, 0, true);
+    } else if (run && run.runId === msg.runId && run.finishingPromise) {
+      void run.finishingPromise.then(() => {
+        origStdoutWrite("\\n" + STOPPED_PREFIX + msg.runId + "\\n");
+      });
+    } else {
+      origStdoutWrite("\\n" + STOPPED_PREFIX + msg.runId + "\\n");
+    }
+    return;
+  }
+  if (msg.type === "run") {
+    pendingQueue = pendingQueue.then(() => handleRun(msg)).catch((err) => {
+      const reason = err && err.stack ? err.stack : String(err);
+      process.stderr.write(reason + "\\n");
+      origStdoutWrite("\\n" + DONE_PREFIX + msg.runId + ":1\\n");
+    });
+  }
+}
+
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  stdinBuf += chunk;
+  const parts = stdinBuf.split(/[\\r\\n]+/);
+  stdinBuf = parts.pop() ?? "";
+  for (const part of parts) {
+    const line = part.trim();
+    if (!line) continue;
+
+    if (activeReqId !== null) {
+      if (line === REQ_END_PREFIX + activeReqId) {
+        const b64 = activeReqChunks.join("");
+        activeReqId = null;
+        activeReqChunks = [];
+        try {
+          const msg = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+          dispatchControlMsg(msg);
+        } catch {
+          // ignore malformed control frame
+        }
+        continue;
+      }
+      if (line.startsWith(REQ_BEGIN_PREFIX)) {
+        activeReqId = line.slice(REQ_BEGIN_PREFIX.length).trim();
+        activeReqChunks = [];
+        continue;
+      }
+      if (line.startsWith(">")) {
+        activeReqChunks.push(line.slice(1));
+      }
+      continue;
+    }
+
+    if (line.startsWith(REQ_BEGIN_PREFIX)) {
+      activeReqId = line.slice(REQ_BEGIN_PREFIX.length).trim();
+      activeReqChunks = [];
+    }
+  }
+});
+
+origStdoutWrite("\\n" + READY_TOKEN + "\\n");
+`;
+
+interface ProjectWorker {
+  proc: WebContainerProcess;
+  send: (msg: string) => Promise<void>;
+}
+
+interface ActiveWorkerRun {
+  runId: string;
+  onOutput: (chunk: string) => void;
+  onListen: (port: number) => void;
+  resolveDone: (exitCode: number) => void;
+  donePromise: Promise<number>;
+}
+
+const projectWorkerScriptMounted = new WeakSet<WebContainer>();
+let projectWorkerPromise: Promise<ProjectWorker> | null = null;
+let projectWorkerSupported = true;
+let projectWorkerLoadedUserCode = false;
+let projectWorkerRunCounter = 0;
+let activeWorkerRun: ActiveWorkerRun | null = null;
+const stopWaiters = new Map<string, () => void>();
+
+function formatProjectWorkerRequest(reqId: string, payload: unknown): string {
+  const b64 = utf8ToBase64(JSON.stringify(payload));
+  let out = `${PW_REQ_BEGIN_PREFIX}${reqId}\n`;
+  for (let i = 0; i < b64.length; i += 1024) {
+    out += `>${b64.slice(i, i + 1024)}\n`;
+  }
+  out += `${PW_REQ_END_PREFIX}${reqId}\n`;
+  return out;
+}
+
+function resetProjectWorker(): void {
+  const existing = projectWorkerPromise;
+  projectWorkerPromise = null;
+  projectWorkerLoadedUserCode = false;
+
+  if (activeWorkerRun) {
+    const active = activeWorkerRun;
+    activeWorkerRun = null;
+    active.resolveDone(0);
+  }
+  for (const [, res] of stopWaiters) {
+    res();
+  }
+  stopWaiters.clear();
+
+  if (existing) {
+    existing
+      .then((w) => {
+        try {
+          w.proc.kill();
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+async function ensureProjectWorker(wc: WebContainer): Promise<ProjectWorker> {
+  if (!projectWorkerSupported) {
+    throw new Error("Project worker unsupported");
+  }
+  if (projectWorkerPromise) return projectWorkerPromise;
+
+  projectWorkerPromise = (async () => {
+    if (!projectWorkerScriptMounted.has(wc)) {
+      await wc.fs.writeFile(PROJECT_WORKER_SCRIPT_PATH, PROJECT_WORKER_SCRIPT);
+      projectWorkerScriptMounted.add(wc);
+    }
+
+    const proc = await wc.spawn("node", [PROJECT_WORKER_SCRIPT_PATH], {
+      terminal: { cols: 200, rows: 30 },
+    });
+    const writer = proc.input.getWriter();
+    let writeChain = Promise.resolve();
+    const send = (msg: string): Promise<void> => {
+      const next = writeChain.then(() => writer.write(msg));
+      writeChain = next.catch(() => {});
+      return next;
+    };
+
+    let resolveReady: (() => void) | null = null;
+    const readyPromise = new Promise<void>((res) => {
+      resolveReady = res;
+    });
+
+    let lineBuf = "";
+    let suppressingEchoedReq = false;
+    const forwardText = (text: string) => {
+      if (!text) return;
+      const run = activeWorkerRun;
+      if (run) {
+        run.onOutput(text.indexOf("\x1b") !== -1 ? stripAnsi(text) : text);
+      }
+    };
+
+    void proc.output
+      .pipeTo(
+        new WritableStream({
+          write(chunk) {
+            lineBuf += chunk;
+            let searchFrom = 0;
+            let outBatch = "";
+
+            while (true) {
+              const nlIdx = lineBuf.indexOf("\n", searchFrom);
+              if (nlIdx === -1) break;
+              const rawLineWithCr = lineBuf.slice(searchFrom, nlIdx);
+              searchFrom = nlIdx + 1;
+              const rawNoCr = rawLineWithCr.endsWith("\r")
+                ? rawLineWithCr.slice(0, -1)
+                : rawLineWithCr;
+              const clean = (
+                rawNoCr.indexOf("\x1b") !== -1 ? stripAnsi(rawNoCr) : rawNoCr
+              ).trim();
+
+              if (suppressingEchoedReq) {
+                if (clean.startsWith(PW_REQ_END_PREFIX)) {
+                  suppressingEchoedReq = false;
+                }
+                continue;
+              }
+              if (clean.startsWith(PW_REQ_BEGIN_PREFIX)) {
+                suppressingEchoedReq = true;
+                continue;
+              }
+              if (clean === PW_READY_TOKEN) {
+                resolveReady?.();
+                resolveReady = null;
+                continue;
+              }
+              if (clean === PW_UNSUPPORTED_TOKEN) {
+                projectWorkerSupported = false;
+                resolveReady?.();
+                resolveReady = null;
+                continue;
+              }
+              if (clean.startsWith(PW_LISTEN_PREFIX)) {
+                const rest = clean.slice(PW_LISTEN_PREFIX.length).trim();
+                const colon = rest.indexOf(":");
+                if (colon > 0) {
+                  const rId = rest.slice(0, colon);
+                  const port = Number(rest.slice(colon + 1));
+                  if (
+                    activeWorkerRun &&
+                    activeWorkerRun.runId === rId &&
+                    Number.isFinite(port)
+                  ) {
+                    activeWorkerRun.onListen(port);
+                  }
+                }
+                continue;
+              }
+              if (clean.startsWith(PW_STOPPED_PREFIX)) {
+                const rId = clean.slice(PW_STOPPED_PREFIX.length).trim();
+                const stopRes = stopWaiters.get(rId);
+                if (stopRes) {
+                  stopWaiters.delete(rId);
+                  stopRes();
+                }
+                continue;
+              }
+              if (clean.startsWith(PW_DONE_PREFIX)) {
+                const rest = clean.slice(PW_DONE_PREFIX.length).trim();
+                const colon = rest.indexOf(":");
+                if (colon > 0) {
+                  const rId = rest.slice(0, colon);
+                  const code = Number(rest.slice(colon + 1)) || 0;
+                  if (outBatch) {
+                    forwardText(outBatch);
+                    outBatch = "";
+                  }
+                  if (activeWorkerRun && activeWorkerRun.runId === rId) {
+                    const finished = activeWorkerRun;
+                    activeWorkerRun = null;
+                    finished.resolveDone(code);
+                  }
+                }
+                continue;
+              }
+
+              outBatch += `${rawNoCr}\n`;
+            }
+
+            lineBuf = lineBuf.slice(searchFrom);
+            if (lineBuf && !suppressingEchoedReq) {
+              const trimmedPartial = lineBuf.trimStart();
+              const couldBeMarker =
+                trimmedPartial.startsWith("_") ||
+                trimmedPartial.startsWith(">") ||
+                lineBuf.endsWith("\r");
+              if (!couldBeMarker) {
+                outBatch += lineBuf;
+                lineBuf = "";
+              }
+            }
+
+            if (outBatch) {
+              forwardText(outBatch);
+            }
+          },
+        })
+      )
+      .catch(() => {});
+
+    void proc.exit.then(() => {
+      projectWorkerLoadedUserCode = false;
+      if (projectWorkerPromise) {
+        projectWorkerPromise = null;
+      }
+      if (activeWorkerRun) {
+        const finished = activeWorkerRun;
+        activeWorkerRun = null;
+        finished.resolveDone(1);
+      }
+      for (const [, res] of stopWaiters) {
+        res();
+      }
+      stopWaiters.clear();
+    });
+
+    await Promise.race([
+      readyPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+    ]);
+
+    if (!projectWorkerSupported) {
+      throw new Error("Project worker unsupported");
+    }
+
+    return { proc, send };
+  })().catch((err) => {
+    projectWorkerPromise = null;
+    projectWorkerLoadedUserCode = false;
+    throw err;
+  });
+
+  return projectWorkerPromise;
+}
+
+async function stopActiveWorkerRun(): Promise<void> {
+  const run = activeWorkerRun;
+  if (!run || !projectWorkerPromise) {
+    activeWorkerRun = null;
+    return;
+  }
+
+  try {
+    const worker = await projectWorkerPromise;
+    const stopId = `stop_${run.runId}`;
+    const stoppedPromise = new Promise<void>((resolve) => {
+      stopWaiters.set(run.runId, resolve);
+    });
+    await worker.send(
+      formatProjectWorkerRequest(stopId, { type: "stop", runId: run.runId })
+    );
+    const timedOut = await Promise.race([
+      Promise.all([run.donePromise, stoppedPromise]).then(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 2000)),
+    ]);
+    if (timedOut) {
+      stopWaiters.delete(run.runId);
+      resetProjectWorker();
+    }
+  } catch {
+    resetProjectWorker();
+  }
+}
+
 async function stopActiveProcesses(keepStaticServer: boolean): Promise<void> {
   if (activeServerListenerUnsub) {
     activeServerListenerUnsub();
@@ -436,6 +1213,10 @@ async function stopActiveProcesses(keepStaticServer: boolean): Promise<void> {
   }
 
   const exitWaits: Promise<unknown>[] = [];
+
+  if (activeWorkerRun) {
+    exitWaits.push(stopActiveWorkerRun());
+  }
 
   if (activeProcess) {
     try {
@@ -464,7 +1245,7 @@ async function stopActiveProcesses(keepStaticServer: boolean): Promise<void> {
   if (exitWaits.length > 0) {
     await Promise.race([
       Promise.all(exitWaits),
-      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+      new Promise<void>((resolve) => setTimeout(resolve, 2100)),
     ]);
   }
 }
@@ -571,7 +1352,53 @@ export async function runCommandInProjectWebContainer(
   const [cmd, args] = splitCommand(trimmed);
   onOutput(`$ ${trimmed}\n`);
 
+  const workerCmdSpec = (() => {
+    if (activeWorkerRun !== null || !projectWorkerSupported || cmd !== "node") {
+      return null;
+    }
+    if (args.length >= 2 && args[0] === "-e") {
+      const evalCode = args[1];
+      if (/(?:^|[^\w$.])(?:import|export|await)\b/.test(evalCode)) {
+        return null;
+      }
+      return { kind: "eval" as const, code: evalCode, args: args.slice(2) };
+    }
+    if (args.length >= 1 && !args[0].startsWith("-")) {
+      return { kind: "file" as const, entryPath: args[0], args: args.slice(1) };
+    }
+    return null;
+  })();
+
   const exitCode = await perf.measure("execMs", async () => {
+    if (workerCmdSpec) {
+      try {
+        const worker = await ensureProjectWorker(wc);
+        const runId = `pw${++projectWorkerRunCounter}`;
+        let resolveDone!: (code: number) => void;
+        const donePromise = new Promise<number>((res) => {
+          resolveDone = res;
+        });
+        activeWorkerRun = {
+          runId,
+          onOutput,
+          onListen: () => {},
+          resolveDone,
+          donePromise,
+        };
+        projectWorkerLoadedUserCode = true;
+        await worker.send(
+          formatProjectWorkerRequest(runId, {
+            type: "run",
+            runId,
+            ...workerCmdSpec,
+          })
+        );
+        return await donePromise;
+      } catch {
+        // Fall through to wc.spawn
+      }
+    }
+
     const proc = await wc.spawn(cmd, args, { cwd: PROJECT_DIR });
     proc.output.pipeTo(
       new WritableStream({
@@ -593,6 +1420,9 @@ export async function runCommandInProjectWebContainer(
       args[0] === "uninstall" ||
       args[0] === "rm")
   ) {
+    if (projectWorkerLoadedUserCode) {
+      resetProjectWorker();
+    }
     try {
       const nextPkg = await wc.fs.readFile(`${PROJECT_DIR}/package.json`, "utf-8");
       const currentPkg = files.find(
@@ -638,6 +1468,17 @@ export async function runProjectInWebContainer(
   const depsSignature = getPackageDepsSignature(files);
   const canReuseNodeModules =
     depsSignature !== null && depsSignature === lastInstalledDepsSignature;
+  const nextModuleConfig = getPackageModuleConfig(files);
+
+  if (
+    projectWorkerLoadedUserCode &&
+    ((!canReuseNodeModules && lastInstalledDepsSignature !== null) ||
+      nextModuleConfig !== lastPkgModuleConfig)
+  ) {
+    resetProjectWorker();
+  }
+  lastPkgModuleConfig = nextModuleConfig;
+
   if (!canReuseNodeModules) {
     lastInstalledDepsSignature = null;
   }
@@ -705,33 +1546,6 @@ export async function runProjectInWebContainer(
 
   let finishedPerf = false;
   const serverPhaseStart = { t: 0 };
-  let procRef: WebContainerProcess | null = null;
-  let exitPromiseRef: Promise<unknown> | null = null;
-
-  activeServerListenerUnsub = wc.on("server-ready", (port, url) => {
-    if (!finishedPerf && serverPhaseStart.t > 0) {
-      perf.record("serverStartMs", performance.now() - serverPhaseStart.t);
-      perf.finish();
-      finishedPerf = true;
-    }
-    if (isStaticMode && procRef && exitPromiseRef && activeProcess === procRef) {
-      activeStaticServer = {
-        proc: procRef,
-        exitPromise: exitPromiseRef,
-        url,
-        port,
-      };
-      activeStaticServerSeq = mySeq;
-      activeStaticServerCallbacks = callbacks;
-      activeProcess = null;
-      activeProcessExit = null;
-    }
-    void ensureApiWorker(wc).catch(() => {});
-    if (isCurrent()) {
-      callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
-      callbacks.onServerReady(url, port);
-    }
-  });
 
   let cmd: string;
   let args: string[];
@@ -763,6 +1577,145 @@ export async function runProjectInWebContainer(
     }
     callbacks.onOutput(`$ ${trimmedCmd || "npm start"}\n`);
   }
+
+  const canUseProjectWorker =
+    !isStaticMode &&
+    projectWorkerSupported &&
+    cmd === "node" &&
+    args.length >= 1 &&
+    !args[0].startsWith("-");
+
+  if (canUseProjectWorker) {
+    try {
+      const worker = await perf.measure("spawnMs", () =>
+        ensureProjectWorker(wc)
+      );
+      callbacks.onPhaseChange(
+        "running",
+        `Running "${trimmedCmd || "static"}"...`
+      );
+      serverPhaseStart.t = performance.now();
+
+      const runId = `pw${++projectWorkerRunCounter}`;
+      let resolveDone!: (code: number) => void;
+      const donePromise = new Promise<number>((res) => {
+        resolveDone = res;
+      });
+
+      let emittedServerReady = false;
+      let listenFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const emitServerReadyOnce = (port: number, url: string) => {
+        if (emittedServerReady) return;
+        emittedServerReady = true;
+        if (listenFallbackTimer !== null) {
+          clearTimeout(listenFallbackTimer);
+          listenFallbackTimer = null;
+        }
+        if (!finishedPerf && serverPhaseStart.t > 0) {
+          perf.record("serverStartMs", performance.now() - serverPhaseStart.t);
+          perf.finish();
+          finishedPerf = true;
+        }
+        void ensureApiWorker(wc).catch(() => {});
+        if (isCurrent()) {
+          callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
+          callbacks.onServerReady(url, port);
+        }
+      };
+
+      activeServerListenerUnsub = wc.on("server-ready", (port, url) => {
+        emitServerReadyOnce(port, url);
+      });
+
+      activeWorkerRun = {
+        runId,
+        onOutput: (chunk) => {
+          if (isCurrent()) callbacks.onOutput(chunk);
+        },
+        onListen: (port) => {
+          if (emittedServerReady) return;
+          const cachedUrl = knownPortUrls.get(port);
+          if (cachedUrl) {
+            if (listenFallbackTimer !== null) clearTimeout(listenFallbackTimer);
+            listenFallbackTimer = setTimeout(() => {
+              listenFallbackTimer = null;
+              if (!emittedServerReady && activeWorkerRun?.runId === runId) {
+                emitServerReadyOnce(port, cachedUrl);
+              }
+            }, 60);
+          }
+        },
+        resolveDone,
+        donePromise,
+      };
+
+      projectWorkerLoadedUserCode = true;
+      await worker.send(
+        formatProjectWorkerRequest(runId, {
+          type: "run",
+          runId,
+          kind: "file",
+          entryPath: args[0],
+          args: args.slice(1),
+          env: directEnv,
+        })
+      );
+
+      const exitCode = await donePromise;
+      if (listenFallbackTimer !== null) {
+        clearTimeout(listenFallbackTimer);
+        listenFallbackTimer = null;
+      }
+      if (!finishedPerf) {
+        perf.record("execMs", performance.now() - serverPhaseStart.t);
+        perf.finish();
+        finishedPerf = true;
+      }
+      if (isCurrent()) {
+        callbacks.onPhaseChange(
+          exitCode === 0 ? "exited" : "error",
+          `Process exited with code ${exitCode}`
+        );
+        callbacks.onExit(exitCode);
+      }
+      return;
+    } catch {
+      if (activeServerListenerUnsub) {
+        activeServerListenerUnsub();
+        activeServerListenerUnsub = null;
+      }
+      // Fall through to wc.spawn
+    }
+  }
+
+  let procRef: WebContainerProcess | null = null;
+  let exitPromiseRef: Promise<unknown> | null = null;
+
+  activeServerListenerUnsub = wc.on("server-ready", (port, url) => {
+    if (!finishedPerf && serverPhaseStart.t > 0) {
+      perf.record("serverStartMs", performance.now() - serverPhaseStart.t);
+      perf.finish();
+      finishedPerf = true;
+    }
+    if (isStaticMode && procRef && exitPromiseRef && activeProcess === procRef) {
+      activeStaticServer = {
+        proc: procRef,
+        exitPromise: exitPromiseRef,
+        url,
+        port,
+      };
+      activeStaticServerSeq = mySeq;
+      activeStaticServerCallbacks = callbacks;
+      activeProcess = null;
+      activeProcessExit = null;
+    }
+    void ensureApiWorker(wc).catch(() => {});
+    if (isCurrent()) {
+      callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
+      callbacks.onServerReady(url, port);
+    }
+  });
 
   callbacks.onPhaseChange("running", `Running "${trimmedCmd || "static"}"...`);
   serverPhaseStart.t = performance.now();
