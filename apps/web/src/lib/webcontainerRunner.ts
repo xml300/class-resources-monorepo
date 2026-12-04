@@ -1,6 +1,16 @@
 import { WebContainer, type WebContainerProcess } from "@webcontainer/api";
 import type { ChallengeWorkspaceFile } from "./challengeParser";
 import { startPerfRun } from "./webcontainerPerf";
+import {
+  computeCanonicalDepsHash,
+  FAST_NPM_ENV,
+  FAST_NPM_INSTALL_ARGS,
+  preopenDepCacheDb,
+  restoreNodeModulesFromContainerCache,
+  saveDepsToIndexedDb,
+  stashNodeModules,
+  tryRestoreDepsFromIndexedDb,
+} from "./webcontainerDepCache";
 
 export type RunnerStatus = "idle" | "booting" | "installing" | "running" | "ready" | "error";
 
@@ -305,7 +315,6 @@ const WORKER_SCRIPT = `
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { __resetHarness__, __runAll__ } from "./__test_harness__.mjs";
 
 const DONE_PREFIX = ${JSON.stringify(DONE_PREFIX)};
 const READY_TOKEN = ${JSON.stringify(READY_TOKEN)};
@@ -321,6 +330,8 @@ const origStderrWrite = process.stderr.write.bind(process.stderr);
 const origExit = process.exit.bind(process);
 const baseCwd = process.cwd();
 const absRunsRoot = path.resolve(baseCwd, ".runs");
+const harnessUrl = pathToFileURL(path.join(baseCwd, "__test_harness__.mjs")).href;
+let harnessMod = null;
 const seenJobs = new Set();
 const fixtureCache = new Map();
 let prevRunDir = null;
@@ -444,15 +455,18 @@ async function executeJob(runKey, job, writeDiskFiles) {
       }
       resultPayload = { exitCode, stdout: output };
     } else {
+      if (!harnessMod) {
+        harnessMod = await import(harnessUrl);
+      }
       const testPath = path.join(absRunDir, testFilename);
       process.argv = ["node", testPath];
-      __resetHarness__();
+      harnessMod.__resetHarness__();
 
       let tests = [];
       let loadError;
       try {
         await import(pathToFileURL(testPath).href);
-        tests = await __runAll__();
+        tests = await harnessMod.__runAll__();
       } catch (err) {
         loadError = err && err.stack ? err.stack : String(err);
         output += (output ? "\\n" : "") + loadError;
@@ -592,8 +606,9 @@ origStdoutWrite("\\n" + READY_TOKEN + "\\n");
 async function ensureBaseWorkspace(wc: WebContainer): Promise<void> {
   if (baseWorkspaceMounted.has(wc)) return;
 
+  await wc.fs.mkdir(RUNS_DIR, { recursive: true });
+
   const workspaceEntries: Record<string, unknown> = {
-    ".runs": { directory: {} },
     "__test_harness__.mjs": { file: { contents: TEST_HARNESS_SCRIPT } },
     "__runner__.mjs": { file: { contents: WORKER_SCRIPT } },
   };
@@ -607,20 +622,35 @@ async function ensureBaseWorkspace(wc: WebContainer): Promise<void> {
     lastPackageJson = defaultPkg;
   }
 
-  await wc.mount({
-    [WORKSPACE_DIR]: {
-      directory: workspaceEntries,
-    },
-  } as Parameters<WebContainer["mount"]>[0]);
+  await wc.mount(
+    workspaceEntries as Parameters<WebContainer["mount"]>[0],
+    { mountPoint: WORKSPACE_DIR }
+  );
   baseWorkspaceMounted.add(wc);
 }
 
+let activeWorker: HotWorker | null = null;
+
 function resetWorker(reason?: string): void {
   sentFixtureHashes.clear();
-  const existing = workerPromise;
+  const existingPromise = workerPromise;
   workerPromise = null;
-  if (existing) {
-    existing
+  if (activeWorker) {
+    const cur = activeWorker;
+    activeWorker = null;
+    for (const [, p] of cur.pending) {
+      p.reject(new Error(reason || "Worker restarted"));
+    }
+    cur.pending.clear();
+    try {
+      cur.proc.kill();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (existingPromise) {
+    existingPromise
       .then((w) => {
         for (const [, p] of w.pending) {
           p.reject(new Error(reason || "Worker restarted"));
@@ -640,7 +670,8 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
   if (workerPromise) return workerPromise;
 
   const workerStartedAt = performance.now();
-  workerPromise = (async () => {
+  let thisPromise!: Promise<HotWorker>;
+  thisPromise = (async () => {
     const setupStart = performance.now();
     await ensureBaseWorkspace(wc);
     const setupMs = performance.now() - setupStart;
@@ -744,7 +775,10 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
       .catch(() => {});
 
     void proc.exit.then(() => {
-      if (workerPromise) {
+      if (activeWorker?.proc === proc) {
+        activeWorker = null;
+      }
+      if (workerPromise === thisPromise) {
         sentFixtureHashes.clear();
         for (const [, p] of pending) {
           p.reject(new Error("Node.js runner exited unexpectedly"));
@@ -756,7 +790,7 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
 
     await Promise.race([
       readyPromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 25000)),
     ]);
 
     const readyElapsed = performance.now() - spawnStart;
@@ -766,13 +800,21 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
       workerTotalMs: performance.now() - workerStartedAt,
     };
 
-    return { proc, writer, pending };
+    const worker: HotWorker = { proc, writer, pending };
+    if (workerPromise === thisPromise) {
+      activeWorker = worker;
+    }
+    return worker;
   })().catch((err) => {
     sentFixtureHashes.clear();
-    workerPromise = null;
+    if (workerPromise === thisPromise) {
+      activeWorker = null;
+      workerPromise = null;
+    }
     throw err;
   });
 
+  workerPromise = thisPromise;
   return workerPromise;
 }
 
@@ -789,6 +831,8 @@ export async function bootSharedWebContainer(
   if (!support.supported) {
     throw new Error(support.reason || "WebContainers is not supported.");
   }
+
+  preopenDepCacheDb();
 
   if (!bootPromise) {
     onStatus?.("booting");
@@ -1006,6 +1050,8 @@ export async function runChallengeInWebContainer(
       getWebContainer(onStatus)
     );
 
+    let pendingDepSave: Promise<void> | null = null;
+
     // Check if challenge specifies custom package.json dependencies
     const pkgFile = files.find((f) => f.path === "package.json");
     if (pkgFile && pkgFile.content !== lastPackageJson) {
@@ -1014,58 +1060,62 @@ export async function runChallengeInWebContainer(
       );
       lastPackageJson = pkgFile.content;
 
-      let depsSignature = "";
-      try {
-        const parsedPkg = JSON.parse(pkgFile.content) as {
-          dependencies?: Record<string, string>;
-          devDependencies?: Record<string, string>;
-        };
-        const deps = {
-          ...(parsedPkg.dependencies ?? {}),
-          ...(parsedPkg.devDependencies ?? {}),
-        };
-        if (Object.keys(deps).length > 0) {
-          depsSignature = JSON.stringify(deps);
+      const depsHash = computeCanonicalDepsHash(pkgFile.content);
+      if (depsHash && depsHash !== installedDepsHash) {
+        if (installedDepsHash) {
+          await stashNodeModules(wc, WORKSPACE_DIR, installedDepsHash);
         }
-      } catch {
-        // ignore invalid package.json
-      }
 
-      if (depsSignature && depsSignature !== installedDepsHash) {
-        onStatus?.("installing");
-        onOutputChunk?.("Installing npm dependencies...\n");
-        const installExit = await perf.measure("npmInstallMs", async () => {
-          const installProc = await wc.spawn(
-            "npm",
-            ["install", "--no-audit", "--no-fund"],
-            { cwd: WORKSPACE_DIR }
+        const containerHit = await perf.measure("depCacheMs", () =>
+          restoreNodeModulesFromContainerCache(wc, WORKSPACE_DIR, depsHash)
+        );
+        if (containerHit) {
+          perf.record("npmInstallMs", 0);
+          installedDepsHash = depsHash;
+        } else {
+          const idbTier = await perf.measure("idbRestoreMs", () =>
+            tryRestoreDepsFromIndexedDb(wc, WORKSPACE_DIR, depsHash)
           );
-          installProc.output.pipeTo(
-            new WritableStream({
-              write(chunk) {
-                onOutputChunk?.(stripAnsi(chunk));
-              },
-            })
-          );
-          return installProc.exit;
-        });
-        if (installExit !== 0) {
-          onStatus?.("ready");
-          perf.finish();
-          return {
-            mode,
-            exitCode: installExit,
-            passed: false,
-            stdout: "Failed to install npm dependencies from package.json.",
-            tests: [],
-            passedCount: 0,
-            failedCount: 0,
-            durationMs: Math.round(performance.now() - startedAt),
-            timedOut: false,
-            error: "npm install failed",
-          };
+          if (idbTier === "snapshot") {
+            perf.record("npmInstallMs", 0);
+            installedDepsHash = depsHash;
+          } else {
+            onStatus?.("installing");
+            onOutputChunk?.("Installing npm dependencies...\n");
+            const installExit = await perf.measure("npmInstallMs", async () => {
+              const installProc = await wc.spawn("npm", FAST_NPM_INSTALL_ARGS, {
+                cwd: WORKSPACE_DIR,
+                env: FAST_NPM_ENV,
+              });
+              installProc.output.pipeTo(
+                new WritableStream({
+                  write(chunk) {
+                    onOutputChunk?.(stripAnsi(chunk));
+                  },
+                })
+              );
+              return installProc.exit;
+            });
+            if (installExit !== 0) {
+              onStatus?.("ready");
+              perf.finish();
+              return {
+                mode,
+                exitCode: installExit,
+                passed: false,
+                stdout: "Failed to install npm dependencies from package.json.",
+                tests: [],
+                passedCount: 0,
+                failedCount: 0,
+                durationMs: Math.round(performance.now() - startedAt),
+                timedOut: false,
+                error: "npm install failed",
+              };
+            }
+            installedDepsHash = depsHash;
+            pendingDepSave = saveDepsToIndexedDb(wc, WORKSPACE_DIR, depsHash);
+          }
         }
-        installedDepsHash = depsSignature;
       }
     }
 
@@ -1228,6 +1278,13 @@ export async function runChallengeInWebContainer(
     }
 
     perf.finish();
+
+    if (pendingDepSave) {
+      await Promise.race([
+        pendingDepSave,
+        new Promise<void>((resolve) => setTimeout(resolve, 800)),
+      ]);
+    }
 
     const cleanOutput = stripAnsi(response.stdout ?? "").trim();
     const exitCode = response.exitCode ?? 0;

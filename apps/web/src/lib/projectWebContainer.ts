@@ -10,6 +10,16 @@ import {
   utf8ToBase64,
 } from "./webcontainerRunner";
 import { startPerfRun } from "./webcontainerPerf";
+import {
+  computeCanonicalDepsHash,
+  FAST_NPM_ENV,
+  FAST_NPM_INSTALL_ARGS,
+  flushPendingDepCacheSaves,
+  restoreNodeModulesFromContainerCache,
+  saveDepsToIndexedDb,
+  stashNodeModules,
+  tryRestoreDepsFromIndexedDb,
+} from "./webcontainerDepCache";
 
 export type ProjectRunnerPhase =
   | "idle"
@@ -182,20 +192,7 @@ function getPackageDepsSignature(
 ): string | null {
   const pkg = files.find((f) => normalizeRelPath(f.path) === "package.json");
   if (!pkg) return null;
-  try {
-    const parsed = JSON.parse(pkg.content) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-    };
-    const deps = parsed.dependencies ?? {};
-    const devDeps = parsed.devDependencies ?? {};
-    if (Object.keys(deps).length === 0 && Object.keys(devDeps).length === 0) {
-      return null;
-    }
-    return JSON.stringify({ deps, devDeps });
-  } catch {
-    return null;
-  }
+  return computeCanonicalDepsHash(pkg.content);
 }
 
 function tokenizeCommand(command: string): string[] {
@@ -1160,7 +1157,7 @@ async function ensureProjectWorker(wc: WebContainer): Promise<ProjectWorker> {
 
     await Promise.race([
       readyPromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 25000)),
     ]);
 
     if (!projectWorkerSupported) {
@@ -1251,7 +1248,10 @@ async function stopActiveProcesses(keepStaticServer: boolean): Promise<void> {
 }
 
 export async function stopProjectExecution(): Promise<void> {
-  await stopActiveProcesses(false);
+  await Promise.all([
+    stopActiveProcesses(false),
+    flushPendingDepCacheSaves(1500),
+  ]);
 }
 
 export async function updateMountedProjectFile(
@@ -1479,55 +1479,78 @@ export async function runProjectInWebContainer(
   }
   lastPkgModuleConfig = nextModuleConfig;
 
+  let stashedPrev = false;
   if (!canReuseNodeModules) {
+    const prevDepsHash = lastInstalledDepsSignature;
     lastInstalledDepsSignature = null;
+    if (prevDepsHash) {
+      stashedPrev = await stashNodeModules(wc, PROJECT_DIR, prevDepsHash);
+    }
   }
 
   const syncMetrics = await syncProjectFiles(wc, files, {
     deleteMissing: true,
-    removeNodeModules: !canReuseNodeModules,
+    removeNodeModules: !canReuseNodeModules && !stashedPrev,
   });
   perf.record("cleanupMs", syncMetrics.cleanupMs);
   perf.record("mountMs", syncMetrics.mountMs);
 
   if (depsSignature && !canReuseNodeModules) {
-    callbacks.onPhaseChange(
-      "installing",
-      "Installing dependencies (npm install)..."
+    const containerHit = await perf.measure("depCacheMs", () =>
+      restoreNodeModulesFromContainerCache(wc, PROJECT_DIR, depsSignature)
     );
-    callbacks.onOutput("$ npm install\n");
-    const installExit = await perf.measure("npmInstallMs", async () => {
-      const installProc = await wc.spawn("npm", ["install"], {
-        cwd: PROJECT_DIR,
-      });
-      activeProcess = installProc;
-      activeProcessExit = installProc.exit.catch(() => -1);
-
-      installProc.output.pipeTo(
-        new WritableStream({
-          write(data) {
-            if (isCurrent()) callbacks.onOutput(stripAnsi(data));
-          },
-        })
+    if (containerHit) {
+      perf.record("npmInstallMs", 0);
+      lastInstalledDepsSignature = depsSignature;
+    } else {
+      const idbTier = await perf.measure("idbRestoreMs", () =>
+        tryRestoreDepsFromIndexedDb(wc, PROJECT_DIR, depsSignature)
       );
+      if (idbTier === "snapshot") {
+        perf.record("npmInstallMs", 0);
+        lastInstalledDepsSignature = depsSignature;
+      } else {
+        callbacks.onPhaseChange(
+          "installing",
+          "Installing dependencies (npm install)..."
+        );
+        callbacks.onOutput("$ npm install\n");
+        const installExit = await perf.measure("npmInstallMs", async () => {
+          const installProc = await wc.spawn("npm", FAST_NPM_INSTALL_ARGS, {
+            cwd: PROJECT_DIR,
+            env: FAST_NPM_ENV,
+          });
+          activeProcess = installProc;
+          activeProcessExit = installProc.exit.catch(() => -1);
 
-      const code = await installProc.exit;
-      if (activeProcess === installProc) {
-        activeProcess = null;
-        activeProcessExit = null;
+          installProc.output.pipeTo(
+            new WritableStream({
+              write(data) {
+                if (isCurrent()) callbacks.onOutput(stripAnsi(data));
+              },
+            })
+          );
+
+          const code = await installProc.exit;
+          if (activeProcess === installProc) {
+            activeProcess = null;
+            activeProcessExit = null;
+          }
+          return code;
+        });
+        if (installExit !== 0) {
+          perf.finish();
+          if (isCurrent()) {
+            callbacks.onPhaseChange("error", `npm install failed (exit ${installExit})`);
+            callbacks.onExit(installExit);
+          }
+          return;
+        }
+        lastInstalledDepsSignature = depsSignature;
+        void saveDepsToIndexedDb(wc, PROJECT_DIR, depsSignature);
+        void ensureApiWorker(wc).catch(() => {});
       }
-      return code;
-    });
-    if (installExit !== 0) {
-      perf.finish();
-      if (isCurrent()) {
-        callbacks.onPhaseChange("error", `npm install failed (exit ${installExit})`);
-        callbacks.onExit(installExit);
-      }
-      return;
     }
-    lastInstalledDepsSignature = depsSignature;
-    void ensureApiWorker(wc).catch(() => {});
   }
 
   if (isStaticMode && activeStaticServer !== null) {
@@ -2154,7 +2177,7 @@ async function ensureApiWorker(wc: WebContainer): Promise<ApiWorker> {
 
     await Promise.race([
       readyPromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 25000)),
     ]);
 
     return { proc, send, pending };
