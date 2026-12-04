@@ -18,7 +18,8 @@
     "db:push": "npm run build --workspace=@repo/shared && npm run db:push --workspace=@repo/api",
     "db:migrate": "npm run build --workspace=@repo/shared && npm run db:migrate --workspace=@repo/api",
     "db:seed": "npm run build --workspace=@repo/shared && npm run db:seed --workspace=@repo/api",
-    "db:sync": "npm run build --workspace=@repo/shared && npm run db:sync --workspace=@repo/api"
+    "db:sync": "npm run build --workspace=@repo/shared && npm run db:sync --workspace=@repo/api",
+    "bench:webcontainer": "python3 benchmarks/run-benchmark.py"
   },
   "devDependencies": {
     "turbo": "^2.5.0",

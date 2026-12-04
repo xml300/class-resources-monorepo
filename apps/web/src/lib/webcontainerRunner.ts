@@ -1,5 +1,6 @@
 import { WebContainer, type WebContainerProcess } from "@webcontainer/api";
 import type { ChallengeWorkspaceFile } from "./challengeParser";
+import { startPerfRun } from "./webcontainerPerf";
 
 export type RunnerStatus = "idle" | "booting" | "installing" | "running" | "ready" | "error";
 
@@ -425,8 +426,13 @@ function resetWorker(reason?: string): void {
 async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
   if (workerPromise) return workerPromise;
 
+  const workerStartedAt = performance.now();
   workerPromise = (async () => {
+    const setupStart = performance.now();
     await ensureBaseWorkspace(wc);
+    const setupMs = performance.now() - setupStart;
+
+    const spawnStart = performance.now();
     const proc = await wc.spawn("node", ["__runner__.mjs"], {
       cwd: WORKSPACE_DIR,
       terminal: { cols: 200, rows: 30 },
@@ -494,6 +500,13 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
       new Promise<void>((resolve) => setTimeout(resolve, 6000)),
     ]);
 
+    const readyElapsed = performance.now() - spawnStart;
+    lastWorkerPerf = {
+      workspaceSetupMs: setupMs,
+      workerSpawnAndReadyMs: readyElapsed,
+      workerTotalMs: performance.now() - workerStartedAt,
+    };
+
     return { proc, writer, pending };
   })().catch((err) => {
     workerPromise = null;
@@ -502,6 +515,12 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
 
   return workerPromise;
 }
+
+let lastWorkerPerf: {
+  workspaceSetupMs: number;
+  workerSpawnAndReadyMs: number;
+  workerTotalMs: number;
+} | null = null;
 
 export async function bootSharedWebContainer(
   onStatus?: (status: RunnerStatus) => void
@@ -513,10 +532,17 @@ export async function bootSharedWebContainer(
 
   if (!bootPromise) {
     onStatus?.("booting");
-    bootPromise = WebContainer.boot().catch((err) => {
-      bootPromise = null;
-      throw err;
-    });
+    const perf = startPerfRun("boot");
+    bootPromise = perf
+      .measure("bootMs", () => WebContainer.boot())
+      .then((wc) => {
+        perf.finish();
+        return wc;
+      })
+      .catch((err) => {
+        bootPromise = null;
+        throw err;
+      });
   }
 
   return bootPromise;
@@ -525,8 +551,16 @@ export async function bootSharedWebContainer(
 export async function getWebContainer(
   onStatus?: (status: RunnerStatus) => void
 ): Promise<WebContainer> {
-  const instance = await bootSharedWebContainer(onStatus);
-  await getHotWorker(instance);
+  const perf = startPerfRun("boot");
+  const instance = await perf.measure("bootMs", () =>
+    bootSharedWebContainer(onStatus)
+  );
+  await perf.measure("workerReadyMs", () => getHotWorker(instance));
+  if (lastWorkerPerf) {
+    perf.record("workspaceSetupMs", lastWorkerPerf.workspaceSetupMs);
+    perf.record("workerSpawnAndReadyMs", lastWorkerPerf.workerSpawnAndReadyMs);
+  }
+  perf.finish();
   onStatus?.("ready");
   return instance;
 }
@@ -705,14 +739,19 @@ export async function runChallengeInWebContainer(
   } = options;
 
   const startedAt = performance.now();
+  const perf = startPerfRun("challenge");
 
   try {
-    const wc = await getWebContainer(onStatus);
+    const wc = await perf.measure("getContainerMs", () =>
+      getWebContainer(onStatus)
+    );
 
     // Check if challenge specifies custom package.json dependencies
     const pkgFile = files.find((f) => f.path === "package.json");
     if (pkgFile && pkgFile.content !== lastPackageJson) {
-      await wc.fs.writeFile(`${WORKSPACE_DIR}/package.json`, pkgFile.content);
+      await perf.measure("fsWritePkgMs", () =>
+        wc.fs.writeFile(`${WORKSPACE_DIR}/package.json`, pkgFile.content)
+      );
       lastPackageJson = pkgFile.content;
 
       let depsSignature = "";
@@ -735,21 +774,24 @@ export async function runChallengeInWebContainer(
       if (depsSignature && depsSignature !== installedDepsHash) {
         onStatus?.("installing");
         onOutputChunk?.("Installing npm dependencies...\n");
-        const installProc = await wc.spawn(
-          "npm",
-          ["install", "--no-audit", "--no-fund"],
-          { cwd: WORKSPACE_DIR }
-        );
-        installProc.output.pipeTo(
-          new WritableStream({
-            write(chunk) {
-              onOutputChunk?.(stripAnsi(chunk));
-            },
-          })
-        );
-        const installExit = await installProc.exit;
+        const installExit = await perf.measure("npmInstallMs", async () => {
+          const installProc = await wc.spawn(
+            "npm",
+            ["install", "--no-audit", "--no-fund"],
+            { cwd: WORKSPACE_DIR }
+          );
+          installProc.output.pipeTo(
+            new WritableStream({
+              write(chunk) {
+                onOutputChunk?.(stripAnsi(chunk));
+              },
+            })
+          );
+          return installProc.exit;
+        });
         if (installExit !== 0) {
           onStatus?.("ready");
+          perf.finish();
           return {
             mode,
             exitCode: installExit,
@@ -773,7 +815,6 @@ export async function runChallengeInWebContainer(
     const id = ++runCounter;
     const runKey = `r${id}`;
     const fullRunDir = `${RUNS_DIR}/${runKey}`;
-    await wc.fs.mkdir(fullRunDir, { recursive: true });
 
     const isTs = entryFilename.endsWith(".ts") || entryFilename.endsWith(".mts");
     const testFilename = isTs ? "__challenge__.test.ts" : "__challenge__.test.mjs";
@@ -785,63 +826,70 @@ export async function runChallengeInWebContainer(
       cliArgs: mode === "run" ? parseShellArgs(cliArgs) : [],
     });
 
-    const writes: Promise<void>[] = [
-      writeFileEnsuringDir(wc, `${fullRunDir}/${entryFilename}`, code),
-      wc.fs.writeFile(`${fullRunDir}/__job__.json`, jobPayload),
-    ];
+    await perf.measure("fsWriteMs", async () => {
+      await wc.fs.mkdir(fullRunDir, { recursive: true });
 
-    for (const f of files) {
-      if (f.path === "package.json") continue;
-      writes.push(writeFileEnsuringDir(wc, `${fullRunDir}/${f.path}`, f.content));
-    }
+      const writes: Promise<void>[] = [
+        writeFileEnsuringDir(wc, `${fullRunDir}/${entryFilename}`, code),
+        wc.fs.writeFile(`${fullRunDir}/__job__.json`, jobPayload),
+      ];
 
-    if ((mode === "sample-test" || mode === "attempt") && testCode) {
-      writes.push(
-        writeFileEnsuringDir(
-          wc,
-          `${fullRunDir}/${testFilename}`,
-          rewriteNodeTestImports(testCode)
-        )
-      );
-    }
+      for (const f of files) {
+        if (f.path === "package.json") continue;
+        writes.push(writeFileEnsuringDir(wc, `${fullRunDir}/${f.path}`, f.content));
+      }
 
-    await Promise.all(writes);
+      if ((mode === "sample-test" || mode === "attempt") && testCode) {
+        writes.push(
+          writeFileEnsuringDir(
+            wc,
+            `${fullRunDir}/${testFilename}`,
+            rewriteNodeTestImports(testCode)
+          )
+        );
+      }
 
-    const worker = await getHotWorker(wc);
+      await Promise.all(writes);
+    });
+
+    const worker = await perf.measure("workerGetMs", () => getHotWorker(wc));
 
     let timedOut = false;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        timedOut = true;
-        worker.pending.delete(runKey);
-        resetWorker("Execution timed out");
-        void getHotWorker(wc).catch(() => {});
-        resolve();
-      }, timeoutMs);
-
-      worker.pending.set(runKey, {
-        resolve: () => {
-          clearTimeout(timer);
+    await perf.measure("execMs", () =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          timedOut = true;
+          worker.pending.delete(runKey);
+          resetWorker("Execution timed out");
+          void getHotWorker(wc).catch(() => {});
           resolve();
-        },
-        reject: (err) => {
-          clearTimeout(timer);
-          reject(err);
-        },
-      });
+        }, timeoutMs);
 
-      void worker.writer.write(`${runKey}\n`).catch((err) => {
-        clearTimeout(timer);
-        worker.pending.delete(runKey);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      });
-    });
+        worker.pending.set(runKey, {
+          resolve: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+
+        void worker.writer.write(`${runKey}\n`).catch((err) => {
+          clearTimeout(timer);
+          worker.pending.delete(runKey);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+      })
+    );
 
     onStatus?.("ready");
 
     const durationMs = Math.round(performance.now() - startedAt);
 
     if (timedOut) {
+      perf.finish();
       return {
         mode,
         exitCode: 124,
@@ -856,7 +904,9 @@ export async function runChallengeInWebContainer(
       };
     }
 
-    const rawResult = await wc.fs.readFile(`${fullRunDir}/__result__.json`, "utf-8");
+    const rawResult = await perf.measure("resultReadMs", () =>
+      wc.fs.readFile(`${fullRunDir}/__result__.json`, "utf-8")
+    );
     const response = JSON.parse(rawResult) as WorkerResultFile;
 
     // Clean up previous run directory in the background (non-blocking)
@@ -865,6 +915,8 @@ export async function runChallengeInWebContainer(
         .rm(`${RUNS_DIR}/r${id - 1}`, { recursive: true, force: true })
         .catch(() => {});
     }
+
+    perf.finish();
 
     const cleanOutput = stripAnsi(response.stdout ?? "").trim();
     const exitCode = response.exitCode ?? 0;
@@ -908,6 +960,7 @@ export async function runChallengeInWebContainer(
           : undefined),
     };
   } catch (err) {
+    perf.finish();
     onStatus?.("error");
     return {
       mode,

@@ -4,6 +4,7 @@ import {
   type WebContainerProcess,
 } from "@webcontainer/api";
 import { bootSharedWebContainer, stripAnsi } from "./webcontainerRunner";
+import { startPerfRun } from "./webcontainerPerf";
 
 export type ProjectRunnerPhase =
   | "idle"
@@ -212,40 +213,48 @@ export async function runCommandInProjectWebContainer(
   commandLine: string,
   onOutput: (chunk: string) => void
 ): Promise<{ exitCode: number; updatedPackageJson?: string }> {
-  const wc = await getProjectContainer();
+  const perf = startPerfRun("command");
+  const wc = await perf.measure("bootMs", () => getProjectContainer());
 
-  if (!mountedOnce) {
-    try {
-      await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
-    } catch {
-      // ignore
+  await perf.measure("syncMs", async () => {
+    if (!mountedOnce) {
+      try {
+        await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
+      } catch {
+        // ignore
+      }
+      const tree = buildFileSystemTree(files);
+      await wc.mount(tree, { mountPoint: PROJECT_DIR });
+      mountedOnce = true;
+    } else {
+      // Sync current in-memory files into the container before running command
+      for (const file of files) {
+        await updateMountedProjectFile(file.path, file.content);
+      }
     }
-    const tree = buildFileSystemTree(files);
-    await wc.mount(tree, { mountPoint: PROJECT_DIR });
-    mountedOnce = true;
-  } else {
-    // Sync current in-memory files into the container before running command
-    for (const file of files) {
-      await updateMountedProjectFile(file.path, file.content);
-    }
-  }
+  });
 
   const trimmed = commandLine.trim();
-  if (!trimmed) return { exitCode: 0 };
+  if (!trimmed) {
+    perf.finish();
+    return { exitCode: 0 };
+  }
 
   const [cmd, args] = splitCommand(trimmed);
   onOutput(`$ ${trimmed}\n`);
 
-  const proc = await wc.spawn(cmd, args, { cwd: PROJECT_DIR });
-  proc.output.pipeTo(
-    new WritableStream({
-      write(chunk) {
-        onOutput(stripAnsi(chunk));
-      },
-    })
-  );
+  const exitCode = await perf.measure("execMs", async () => {
+    const proc = await wc.spawn(cmd, args, { cwd: PROJECT_DIR });
+    proc.output.pipeTo(
+      new WritableStream({
+        write(chunk) {
+          onOutput(stripAnsi(chunk));
+        },
+      })
+    );
 
-  const exitCode = await proc.exit;
+    return proc.exit;
+  });
 
   // If npm install/uninstall updated package.json, read it back so the editor stays in sync
   let updatedPackageJson: string | undefined;
@@ -265,6 +274,7 @@ export async function runCommandInProjectWebContainer(
     }
   }
 
+  perf.finish();
   return { exitCode, updatedPackageJson };
 }
 
@@ -273,32 +283,37 @@ export async function runProjectInWebContainer(
   runCommand: string,
   callbacks: ProjectRunCallbacks
 ): Promise<void> {
-  await stopProjectExecution();
+  const perf = startPerfRun("project");
+  await perf.measure("stopPrevMs", () => stopProjectExecution());
 
   callbacks.onPhaseChange("booting", "Starting in-browser Node runtime...");
-  const wc = await getProjectContainer();
+  const wc = await perf.measure("bootMs", () => getProjectContainer());
 
   callbacks.onPhaseChange("mounting", "Mounting project files...");
   const depsSignature = getPackageDepsSignature(files);
   const canReuseNodeModules =
     depsSignature !== null && depsSignature === lastInstalledDepsSignature;
 
-  try {
-    const entries = await wc.fs.readdir(PROJECT_DIR);
-    for (const entry of entries) {
-      if (canReuseNodeModules && entry === "node_modules") continue;
-      await wc.fs.rm(`${PROJECT_DIR}/${entry}`, {
-        recursive: true,
-        force: true,
-      });
+  await perf.measure("cleanupMs", async () => {
+    try {
+      const entries = await wc.fs.readdir(PROJECT_DIR);
+      for (const entry of entries) {
+        if (canReuseNodeModules && entry === "node_modules") continue;
+        await wc.fs.rm(`${PROJECT_DIR}/${entry}`, {
+          recursive: true,
+          force: true,
+        });
+      }
+    } catch {
+      await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
     }
-  } catch {
-    await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
-  }
+  });
 
-  const tree = buildFileSystemTree(files);
-  await wc.mount(tree, { mountPoint: PROJECT_DIR });
-  mountedOnce = true;
+  await perf.measure("mountMs", async () => {
+    const tree = buildFileSystemTree(files);
+    await wc.mount(tree, { mountPoint: PROJECT_DIR });
+    mountedOnce = true;
+  });
 
   if (depsSignature && !canReuseNodeModules) {
     callbacks.onPhaseChange(
@@ -306,22 +321,26 @@ export async function runProjectInWebContainer(
       "Installing dependencies (npm install)..."
     );
     callbacks.onOutput("$ npm install\n");
-    const installProc = await wc.spawn("npm", ["install"], {
-      cwd: PROJECT_DIR,
+    const installExit = await perf.measure("npmInstallMs", async () => {
+      const installProc = await wc.spawn("npm", ["install"], {
+        cwd: PROJECT_DIR,
+      });
+      activeProcess = installProc;
+
+      installProc.output.pipeTo(
+        new WritableStream({
+          write(data) {
+            callbacks.onOutput(stripAnsi(data));
+          },
+        })
+      );
+
+      const code = await installProc.exit;
+      activeProcess = null;
+      return code;
     });
-    activeProcess = installProc;
-
-    installProc.output.pipeTo(
-      new WritableStream({
-        write(data) {
-          callbacks.onOutput(stripAnsi(data));
-        },
-      })
-    );
-
-    const installExit = await installProc.exit;
-    activeProcess = null;
     if (installExit !== 0) {
+      perf.finish();
       callbacks.onPhaseChange("error", `npm install failed (exit ${installExit})`);
       callbacks.onExit(installExit);
       return;
@@ -329,7 +348,15 @@ export async function runProjectInWebContainer(
     lastInstalledDepsSignature = depsSignature;
   }
 
+  let finishedPerf = false;
+  const serverPhaseStart = { t: 0 };
+
   activeServerListenerUnsub = wc.on("server-ready", (port, url) => {
+    if (!finishedPerf && serverPhaseStart.t > 0) {
+      perf.record("serverStartMs", performance.now() - serverPhaseStart.t);
+      perf.finish();
+      finishedPerf = true;
+    }
     callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
     callbacks.onServerReady(url, port);
   });
@@ -342,9 +369,11 @@ export async function runProjectInWebContainer(
     trimmedCmd === "static" ||
     (!trimmedCmd && files.some((f) => f.path === "index.html"))
   ) {
-    await wc.fs.writeFile(
-      `${PROJECT_DIR}/__static_preview_server__.mjs`,
-      STATIC_SERVER_SCRIPT
+    await perf.measure("staticScriptMs", () =>
+      wc.fs.writeFile(
+        `${PROJECT_DIR}/__static_preview_server__.mjs`,
+        STATIC_SERVER_SCRIPT
+      )
     );
     cmd = "node";
     args = ["__static_preview_server__.mjs"];
@@ -355,7 +384,10 @@ export async function runProjectInWebContainer(
   }
 
   callbacks.onPhaseChange("running", `Running "${trimmedCmd || "static"}"...`);
-  const proc = await wc.spawn(cmd, args, { cwd: PROJECT_DIR });
+  serverPhaseStart.t = performance.now();
+  const proc = await perf.measure("spawnMs", () =>
+    wc.spawn(cmd, args, { cwd: PROJECT_DIR })
+  );
   activeProcess = proc;
 
   proc.output.pipeTo(
@@ -367,6 +399,11 @@ export async function runProjectInWebContainer(
   );
 
   const exitCode = await proc.exit;
+  if (!finishedPerf) {
+    perf.record("execMs", performance.now() - serverPhaseStart.t);
+    perf.finish();
+    finishedPerf = true;
+  }
   if (activeProcess === proc) {
     activeProcess = null;
   }
@@ -481,26 +518,34 @@ let apiRequestCounter = 0;
 export async function sendApiRequestInWebContainer(
   req: ApiPreviewRequest
 ): Promise<ApiPreviewResponse> {
-  const wc = await getProjectContainer();
+  const perf = startPerfRun("api");
+  const wc = await perf.measure("bootMs", () => getProjectContainer());
 
   if (!apiClientScriptWritten) {
-    await wc.fs.writeFile(API_CLIENT_SCRIPT_PATH, API_CLIENT_SCRIPT);
+    await perf.measure("writeScriptMs", () =>
+      wc.fs.writeFile(API_CLIENT_SCRIPT_PATH, API_CLIENT_SCRIPT)
+    );
     apiClientScriptWritten = true;
   }
 
   const reqFile = `__api_req_${Date.now()}_${++apiRequestCounter}.json`;
-  await wc.fs.writeFile(reqFile, JSON.stringify(req));
+  await perf.measure("writeReqMs", () =>
+    wc.fs.writeFile(reqFile, JSON.stringify(req))
+  );
 
   try {
-    const proc = await wc.spawn("node", [API_CLIENT_SCRIPT_PATH, reqFile]);
-    let rawOutput = "";
-    const reader = proc.output.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) rawOutput += value;
-    }
-    await proc.exit;
+    const rawOutput = await perf.measure("execMs", async () => {
+      const proc = await wc.spawn("node", [API_CLIENT_SCRIPT_PATH, reqFile]);
+      let out = "";
+      const reader = proc.output.getReader();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) out += value;
+      }
+      await proc.exit;
+      return out;
+    });
 
     const startIdx = rawOutput.indexOf(API_CLIENT_START_MARKER);
     const endIdx = rawOutput.indexOf(API_CLIENT_END_MARKER);
@@ -524,7 +569,10 @@ export async function sendApiRequestInWebContainer(
 
     return parsed;
   } finally {
-    await wc.fs.rm(reqFile, { force: true }).catch(() => {});
+    await perf.measure("cleanupMs", () =>
+      wc.fs.rm(reqFile, { force: true }).catch(() => {})
+    );
+    perf.finish();
   }
 }
 

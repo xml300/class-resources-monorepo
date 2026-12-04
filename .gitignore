@@ -6,6 +6,8 @@ dist
 *.tsbuildinfo
 apps/api/uploads/*
 !apps/api/uploads/.gitkeep
+benchmarks/results/
+benchmarks/dist-bench/
 
 # Home directory / cache artifacts when initialized in /home/antigravity
 .npm/
