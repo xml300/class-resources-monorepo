@@ -80,13 +80,45 @@ server.listen(port, () => {
 });
 `;
 
+const WRITE_DEBOUNCE_MS = 120;
+
 let mountedOnce = false;
+let projectDirInitialized = false;
+let staticScriptWritten = false;
+let projectRunSeq = 0;
+
 let activeProcess: WebContainerProcess | null = null;
+let activeProcessExit: Promise<unknown> | null = null;
+let activeStaticServer: {
+  proc: WebContainerProcess;
+  exitPromise: Promise<unknown>;
+  url: string;
+  port: number;
+} | null = null;
+let activeStaticServerSeq = 0;
+let activeStaticServerCallbacks: ProjectRunCallbacks | null = null;
 let activeServerListenerUnsub: (() => void) | null = null;
 let lastInstalledDepsSignature: string | null = null;
 
+const mountedFiles = new Map<string, string>();
+const knownDirs = new Set<string>();
+const pendingWrites = new Map<string, string>();
+const pendingWriteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightWrites = new Map<string, Promise<void>>();
+
 async function getProjectContainer(): Promise<WebContainer> {
   return bootSharedWebContainer();
+}
+
+function normalizeRelPath(p: string): string {
+  return p.replace(/^(\.\/|\/)+/, "").replace(/\/+/g, "/");
+}
+
+function recordDirsForPath(normPath: string): void {
+  const parts = normPath.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    knownDirs.add(parts.slice(0, i).join("/"));
+  }
 }
 
 function buildFileSystemTree(
@@ -94,7 +126,8 @@ function buildFileSystemTree(
 ): FileSystemTree {
   const root: FileSystemTree = {};
   for (const file of files) {
-    const segments = file.path.split("/").filter(Boolean);
+    const norm = normalizeRelPath(file.path);
+    const segments = norm.split("/").filter(Boolean);
     if (segments.length === 0) continue;
     let cursor: FileSystemTree = root;
     for (let i = 0; i < segments.length - 1; i++) {
@@ -116,7 +149,7 @@ function buildFileSystemTree(
 function getPackageDepsSignature(
   files: Array<{ path: string; content: string }>
 ): string | null {
-  const pkg = files.find((f) => f.path === "package.json");
+  const pkg = files.find((f) => normalizeRelPath(f.path) === "package.json");
   if (!pkg) return null;
   try {
     const parsed = JSON.parse(pkg.content) as {
@@ -134,7 +167,7 @@ function getPackageDepsSignature(
   }
 }
 
-function splitCommand(command: string): [string, string[]] {
+function tokenizeCommand(command: string): string[] {
   const tokens: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
@@ -159,24 +192,285 @@ function splitCommand(command: string): [string, string[]] {
     }
   }
   if (current) tokens.push(current);
+  return tokens;
+}
 
+function splitCommand(command: string): [string, string[]] {
+  const tokens = tokenizeCommand(command);
   const [cmd = "node", ...args] = tokens;
   return [cmd, args];
 }
 
-export async function stopProjectExecution(): Promise<void> {
+function resolveDirectRunCommand(
+  files: Array<{ path: string; content: string }>,
+  trimmedCmd: string
+): { cmd: string; args: string[]; env?: Record<string, string> } | null {
+  let scriptName: string | null = null;
+  if (trimmedCmd === "npm start") {
+    scriptName = "start";
+  } else {
+    const match = /^npm\s+run\s+([A-Za-z0-9:_-]+)$/.exec(trimmedCmd);
+    if (match) {
+      scriptName = match[1];
+    }
+  }
+  if (!scriptName) return null;
+
+  const pkg = files.find((f) => normalizeRelPath(f.path) === "package.json");
+  if (!pkg) return null;
+
+  try {
+    const parsed = JSON.parse(pkg.content) as {
+      scripts?: Record<string, string>;
+    };
+    const scripts = parsed.scripts;
+    if (!scripts || typeof scripts !== "object") return null;
+
+    const scriptBody = scripts[scriptName];
+    if (typeof scriptBody !== "string" || !scriptBody.trim()) return null;
+    if (scripts[`pre${scriptName}`] || scripts[`post${scriptName}`]) {
+      return null;
+    }
+    if (/[&|;><$`*?!()[\]{}\\]/.test(scriptBody)) {
+      return null;
+    }
+
+    const tokens = tokenizeCommand(scriptBody.trim());
+    const env: Record<string, string> = {};
+    let idx = 0;
+    while (
+      idx < tokens.length &&
+      /^[A-Z_][A-Z0-9_]*=[A-Za-z0-9._:/-]+$/.test(tokens[idx])
+    ) {
+      const eq = tokens[idx].indexOf("=");
+      env[tokens[idx].slice(0, eq)] = tokens[idx].slice(eq + 1);
+      idx++;
+    }
+
+    if (tokens[idx] !== "node") return null;
+
+    return {
+      cmd: "node",
+      args: tokens.slice(idx + 1),
+      env: Object.keys(env).length > 0 ? env : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function cancelAndAwaitPendingWrites(): Promise<void> {
+  for (const timer of pendingWriteTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingWriteTimers.clear();
+  pendingWrites.clear();
+  if (inFlightWrites.size > 0) {
+    await Promise.all([...inFlightWrites.values()]);
+  }
+}
+
+async function syncProjectFiles(
+  wc: WebContainer,
+  files: Array<{ path: string; content: string }>,
+  opts: { deleteMissing: boolean; removeNodeModules: boolean }
+): Promise<{ cleanupMs: number; mountMs: number }> {
+  await cancelAndAwaitPendingWrites();
+
+  const normFiles: Array<{ path: string; content: string }> = [];
+  const nextMap = new Map<string, string>();
+  for (const file of files) {
+    const norm = normalizeRelPath(file.path);
+    if (!norm) continue;
+    nextMap.set(norm, file.content);
+    normFiles.push({ path: norm, content: file.content });
+  }
+
+  if (!projectDirInitialized) {
+    const cleanupStart = performance.now();
+    await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
+    const cleanupMs = performance.now() - cleanupStart;
+    const mountStart = performance.now();
+    await wc.mount(buildFileSystemTree(normFiles), { mountPoint: PROJECT_DIR });
+    mountedFiles.clear();
+    knownDirs.clear();
+    for (const f of normFiles) {
+      mountedFiles.set(f.path, f.content);
+      recordDirsForPath(f.path);
+    }
+    projectDirInitialized = true;
+    mountedOnce = true;
+    staticScriptWritten = false;
+    return { cleanupMs, mountMs: performance.now() - mountStart };
+  }
+
+  const cleanupStart = performance.now();
+  const removals: Promise<unknown>[] = [];
+  if (opts.removeNodeModules) {
+    removals.push(
+      wc.fs
+        .rm(`${PROJECT_DIR}/node_modules`, { recursive: true, force: true })
+        .catch(() => {}),
+      wc.fs.rm(`${PROJECT_DIR}/package-lock.json`, { force: true }).catch(() => {})
+    );
+    mountedFiles.delete("package-lock.json");
+  }
+  if (opts.deleteMissing) {
+    for (const oldPath of [...mountedFiles.keys()]) {
+      if (!nextMap.has(oldPath)) {
+        removals.push(
+          wc.fs.rm(`${PROJECT_DIR}/${oldPath}`, { force: true }).catch(() => {})
+        );
+        mountedFiles.delete(oldPath);
+      }
+    }
+  }
+  if (removals.length > 0) {
+    await Promise.all(removals);
+  }
+  const cleanupMs = performance.now() - cleanupStart;
+
+  const mountStart = performance.now();
+  const toWrite = normFiles.filter((f) => mountedFiles.get(f.path) !== f.content);
+  if (toWrite.length > 0 && toWrite.length <= 6) {
+    const missingDirs = new Set<string>();
+    for (const f of toWrite) {
+      const lastSlash = f.path.lastIndexOf("/");
+      if (lastSlash > 0) {
+        const dir = f.path.slice(0, lastSlash);
+        if (!knownDirs.has(dir)) {
+          missingDirs.add(dir);
+        }
+      }
+    }
+    if (missingDirs.size > 0) {
+      await Promise.all(
+        [...missingDirs].map((dir) =>
+          wc.fs.mkdir(`${PROJECT_DIR}/${dir}`, { recursive: true })
+        )
+      );
+      for (const f of toWrite) {
+        recordDirsForPath(f.path);
+      }
+    }
+    await Promise.all(
+      toWrite.map((f) => wc.fs.writeFile(`${PROJECT_DIR}/${f.path}`, f.content))
+    );
+  } else if (toWrite.length > 6) {
+    await wc.mount(buildFileSystemTree(toWrite), { mountPoint: PROJECT_DIR });
+    for (const f of toWrite) {
+      recordDirsForPath(f.path);
+    }
+  }
+
+  for (const f of toWrite) {
+    mountedFiles.set(f.path, f.content);
+  }
+  const mountMs = performance.now() - mountStart;
+  return { cleanupMs, mountMs };
+}
+
+function flushSinglePath(normPath: string): Promise<void> {
+  const existingTimer = pendingWriteTimers.get(normPath);
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer);
+    pendingWriteTimers.delete(normPath);
+  }
+  const content = pendingWrites.get(normPath);
+  if (content === undefined) {
+    return inFlightWrites.get(normPath) ?? Promise.resolve();
+  }
+  pendingWrites.delete(normPath);
+
+  const prev = inFlightWrites.get(normPath) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const wc = await getProjectContainer();
+      const lastSlash = normPath.lastIndexOf("/");
+      if (lastSlash > 0) {
+        const dir = normPath.slice(0, lastSlash);
+        if (!knownDirs.has(dir)) {
+          await wc.fs.mkdir(`${PROJECT_DIR}/${dir}`, { recursive: true });
+          recordDirsForPath(normPath);
+        }
+      }
+      await wc.fs.writeFile(`${PROJECT_DIR}/${normPath}`, content);
+      mountedFiles.set(normPath, content);
+    })
+    .catch(() => {});
+
+  inFlightWrites.set(normPath, next);
+  void next.finally(() => {
+    if (inFlightWrites.get(normPath) === next) {
+      inFlightWrites.delete(normPath);
+    }
+  });
+  return next;
+}
+
+export async function flushPendingProjectWrites(): Promise<void> {
+  while (
+    pendingWrites.size > 0 ||
+    inFlightWrites.size > 0 ||
+    pendingWriteTimers.size > 0
+  ) {
+    for (const timer of pendingWriteTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingWriteTimers.clear();
+    const keys = [...pendingWrites.keys()];
+    if (keys.length > 0) {
+      await Promise.all(keys.map((k) => flushSinglePath(k)));
+    }
+    if (inFlightWrites.size > 0) {
+      await Promise.all([...inFlightWrites.values()]);
+    }
+  }
+}
+
+async function stopActiveProcesses(keepStaticServer: boolean): Promise<void> {
   if (activeServerListenerUnsub) {
     activeServerListenerUnsub();
     activeServerListenerUnsub = null;
   }
+
+  const exitWaits: Promise<unknown>[] = [];
+
   if (activeProcess) {
     try {
       activeProcess.kill();
     } catch {
       // Ignore already exited process
     }
+    if (activeProcessExit) {
+      exitWaits.push(activeProcessExit);
+    }
     activeProcess = null;
+    activeProcessExit = null;
   }
+
+  if (!keepStaticServer && activeStaticServer) {
+    const staticRef = activeStaticServer;
+    activeStaticServer = null;
+    try {
+      staticRef.proc.kill();
+    } catch {
+      // Ignore already exited process
+    }
+    exitWaits.push(staticRef.exitPromise);
+  }
+
+  if (exitWaits.length > 0) {
+    await Promise.race([
+      Promise.all(exitWaits),
+      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    ]);
+  }
+}
+
+export async function stopProjectExecution(): Promise<void> {
+  await stopActiveProcesses(false);
 }
 
 export async function updateMountedProjectFile(
@@ -184,27 +478,67 @@ export async function updateMountedProjectFile(
   content: string
 ): Promise<void> {
   if (!mountedOnce) return;
-  try {
-    const wc = await getProjectContainer();
-    const parts = relativePath.split("/").filter(Boolean);
-    if (parts.length > 1) {
-      await wc.fs.mkdir(`${PROJECT_DIR}/${parts.slice(0, -1).join("/")}`, {
-        recursive: true,
-      });
-    }
-    await wc.fs.writeFile(`${PROJECT_DIR}/${relativePath}`, content);
-  } catch {
-    // Ignore if container isn't mounted yet
+  const normPath = normalizeRelPath(relativePath);
+  if (!normPath) return;
+
+  if (mountedFiles.get(normPath) === content && !pendingWrites.has(normPath)) {
+    return;
   }
+
+  pendingWrites.set(normPath, content);
+  const prevTimer = pendingWriteTimers.get(normPath);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+  }
+  const timer = setTimeout(() => {
+    void flushSinglePath(normPath);
+  }, WRITE_DEBOUNCE_MS);
+  pendingWriteTimers.set(normPath, timer);
 }
 
 export async function deleteMountedProjectPath(
   relativePath: string
 ): Promise<void> {
   if (!mountedOnce) return;
+  const normPath = normalizeRelPath(relativePath);
+  if (!normPath) return;
+  const prefix = `${normPath}/`;
+
+  for (const [k, timer] of pendingWriteTimers.entries()) {
+    if (k === normPath || k.startsWith(prefix)) {
+      clearTimeout(timer);
+      pendingWriteTimers.delete(k);
+    }
+  }
+  for (const k of [...pendingWrites.keys()]) {
+    if (k === normPath || k.startsWith(prefix)) {
+      pendingWrites.delete(k);
+    }
+  }
+  const waits: Promise<void>[] = [];
+  for (const [k, p] of inFlightWrites.entries()) {
+    if (k === normPath || k.startsWith(prefix)) {
+      waits.push(p);
+    }
+  }
+  if (waits.length > 0) {
+    await Promise.all(waits);
+  }
+
+  for (const k of [...mountedFiles.keys()]) {
+    if (k === normPath || k.startsWith(prefix)) {
+      mountedFiles.delete(k);
+    }
+  }
+  for (const d of [...knownDirs]) {
+    if (d === normPath || d.startsWith(prefix)) {
+      knownDirs.delete(d);
+    }
+  }
+
   try {
     const wc = await getProjectContainer();
-    await wc.fs.rm(`${PROJECT_DIR}/${relativePath}`, {
+    await wc.fs.rm(`${PROJECT_DIR}/${normPath}`, {
       recursive: true,
       force: true,
     });
@@ -221,23 +555,12 @@ export async function runCommandInProjectWebContainer(
   const perf = startPerfRun("command");
   const wc = await perf.measure("bootMs", () => getProjectContainer());
 
-  await perf.measure("syncMs", async () => {
-    if (!mountedOnce) {
-      try {
-        await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
-      } catch {
-        // ignore
-      }
-      const tree = buildFileSystemTree(files);
-      await wc.mount(tree, { mountPoint: PROJECT_DIR });
-      mountedOnce = true;
-    } else {
-      // Sync current in-memory files into the container before running command
-      for (const file of files) {
-        await updateMountedProjectFile(file.path, file.content);
-      }
-    }
-  });
+  await perf.measure("syncMs", () =>
+    syncProjectFiles(wc, files, {
+      deleteMissing: false,
+      removeNodeModules: false,
+    })
+  );
 
   const trimmed = commandLine.trim();
   if (!trimmed) {
@@ -263,14 +586,23 @@ export async function runCommandInProjectWebContainer(
 
   // If npm install/uninstall updated package.json, read it back so the editor stays in sync
   let updatedPackageJson: string | undefined;
-  if (cmd === "npm" && (args[0] === "install" || args[0] === "i" || args[0] === "uninstall" || args[0] === "rm")) {
+  if (
+    cmd === "npm" &&
+    (args[0] === "install" ||
+      args[0] === "i" ||
+      args[0] === "uninstall" ||
+      args[0] === "rm")
+  ) {
     try {
       const nextPkg = await wc.fs.readFile(`${PROJECT_DIR}/package.json`, "utf-8");
-      const currentPkg = files.find((f) => f.path === "package.json")?.content;
+      const currentPkg = files.find(
+        (f) => normalizeRelPath(f.path) === "package.json"
+      )?.content;
       if (nextPkg && nextPkg !== currentPkg) {
         updatedPackageJson = nextPkg;
+        mountedFiles.set("package.json", nextPkg);
         lastInstalledDepsSignature = getPackageDepsSignature([
-          ...files.filter((f) => f.path !== "package.json"),
+          ...files.filter((f) => normalizeRelPath(f.path) !== "package.json"),
           { path: "package.json", content: nextPkg },
         ]);
       }
@@ -288,8 +620,16 @@ export async function runProjectInWebContainer(
   runCommand: string,
   callbacks: ProjectRunCallbacks
 ): Promise<void> {
+  const mySeq = ++projectRunSeq;
+  const isCurrent = () => mySeq === projectRunSeq;
+
+  const trimmedCmd = runCommand.trim();
+  const isStaticMode =
+    trimmedCmd === "static" ||
+    (!trimmedCmd && files.some((f) => normalizeRelPath(f.path) === "index.html"));
+
   const perf = startPerfRun("project");
-  await perf.measure("stopPrevMs", () => stopProjectExecution());
+  await perf.measure("stopPrevMs", () => stopActiveProcesses(isStaticMode));
 
   callbacks.onPhaseChange("booting", "Starting in-browser Node runtime...");
   const wc = await perf.measure("bootMs", () => getProjectContainer());
@@ -302,29 +642,14 @@ export async function runProjectInWebContainer(
     lastInstalledDepsSignature = null;
   }
 
-  await perf.measure("cleanupMs", async () => {
-    try {
-      const entries = await wc.fs.readdir(PROJECT_DIR);
-      for (const entry of entries) {
-        if (canReuseNodeModules && entry === "node_modules") continue;
-        await wc.fs.rm(`${PROJECT_DIR}/${entry}`, {
-          recursive: true,
-          force: true,
-        });
-      }
-    } catch {
-      await wc.fs.mkdir(PROJECT_DIR, { recursive: true });
-    }
+  const syncMetrics = await syncProjectFiles(wc, files, {
+    deleteMissing: true,
+    removeNodeModules: !canReuseNodeModules,
   });
-
-  await perf.measure("mountMs", async () => {
-    const tree = buildFileSystemTree(files);
-    await wc.mount(tree, { mountPoint: PROJECT_DIR });
-    mountedOnce = true;
-  });
+  perf.record("cleanupMs", syncMetrics.cleanupMs);
+  perf.record("mountMs", syncMetrics.mountMs);
 
   if (depsSignature && !canReuseNodeModules) {
-    void ensureApiWorker(wc).catch(() => {});
     callbacks.onPhaseChange(
       "installing",
       "Installing dependencies (npm install)..."
@@ -335,30 +660,53 @@ export async function runProjectInWebContainer(
         cwd: PROJECT_DIR,
       });
       activeProcess = installProc;
+      activeProcessExit = installProc.exit.catch(() => -1);
 
       installProc.output.pipeTo(
         new WritableStream({
           write(data) {
-            callbacks.onOutput(stripAnsi(data));
+            if (isCurrent()) callbacks.onOutput(stripAnsi(data));
           },
         })
       );
 
       const code = await installProc.exit;
-      activeProcess = null;
+      if (activeProcess === installProc) {
+        activeProcess = null;
+        activeProcessExit = null;
+      }
       return code;
     });
     if (installExit !== 0) {
       perf.finish();
-      callbacks.onPhaseChange("error", `npm install failed (exit ${installExit})`);
-      callbacks.onExit(installExit);
+      if (isCurrent()) {
+        callbacks.onPhaseChange("error", `npm install failed (exit ${installExit})`);
+        callbacks.onExit(installExit);
+      }
       return;
     }
     lastInstalledDepsSignature = depsSignature;
+    void ensureApiWorker(wc).catch(() => {});
+  }
+
+  if (isStaticMode && activeStaticServer !== null) {
+    perf.record("staticScriptMs", 0);
+    perf.record("spawnMs", 0);
+    perf.record("serverStartMs", 0);
+    perf.finish();
+    const reused = activeStaticServer;
+    activeStaticServerSeq = mySeq;
+    activeStaticServerCallbacks = callbacks;
+    callbacks.onOutput("$ static preview server updated\n");
+    callbacks.onPhaseChange("server-ready", `Listening on port ${reused.port}`);
+    callbacks.onServerReady(reused.url, reused.port);
+    return;
   }
 
   let finishedPerf = false;
   const serverPhaseStart = { t: 0 };
+  let procRef: WebContainerProcess | null = null;
+  let exitPromiseRef: Promise<unknown> | null = null;
 
   activeServerListenerUnsub = wc.on("server-ready", (port, url) => {
     if (!finishedPerf && serverPhaseStart.t > 0) {
@@ -366,44 +714,71 @@ export async function runProjectInWebContainer(
       perf.finish();
       finishedPerf = true;
     }
+    if (isStaticMode && procRef && exitPromiseRef && activeProcess === procRef) {
+      activeStaticServer = {
+        proc: procRef,
+        exitPromise: exitPromiseRef,
+        url,
+        port,
+      };
+      activeStaticServerSeq = mySeq;
+      activeStaticServerCallbacks = callbacks;
+      activeProcess = null;
+      activeProcessExit = null;
+    }
     void ensureApiWorker(wc).catch(() => {});
-    callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
-    callbacks.onServerReady(url, port);
+    if (isCurrent()) {
+      callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
+      callbacks.onServerReady(url, port);
+    }
   });
 
-  const trimmedCmd = runCommand.trim();
   let cmd: string;
   let args: string[];
+  let directEnv: Record<string, string> | undefined;
 
-  if (
-    trimmedCmd === "static" ||
-    (!trimmedCmd && files.some((f) => f.path === "index.html"))
-  ) {
-    await perf.measure("staticScriptMs", () =>
-      wc.fs.writeFile(
-        `${PROJECT_DIR}/__static_preview_server__.mjs`,
-        STATIC_SERVER_SCRIPT
-      )
-    );
+  if (isStaticMode) {
+    if (!staticScriptWritten) {
+      await perf.measure("staticScriptMs", () =>
+        wc.fs.writeFile(
+          `${PROJECT_DIR}/__static_preview_server__.mjs`,
+          STATIC_SERVER_SCRIPT
+        )
+      );
+      staticScriptWritten = true;
+    } else {
+      perf.record("staticScriptMs", 0);
+    }
     cmd = "node";
     args = ["__static_preview_server__.mjs"];
     callbacks.onOutput("$ starting static preview server...\n");
   } else {
-    [cmd, args] = splitCommand(trimmedCmd || "npm start");
+    const resolved = resolveDirectRunCommand(files, trimmedCmd || "npm start");
+    if (resolved) {
+      cmd = resolved.cmd;
+      args = resolved.args;
+      directEnv = resolved.env;
+    } else {
+      [cmd, args] = splitCommand(trimmedCmd || "npm start");
+    }
     callbacks.onOutput(`$ ${trimmedCmd || "npm start"}\n`);
   }
 
   callbacks.onPhaseChange("running", `Running "${trimmedCmd || "static"}"...`);
   serverPhaseStart.t = performance.now();
   const proc = await perf.measure("spawnMs", () =>
-    wc.spawn(cmd, args, { cwd: PROJECT_DIR })
+    wc.spawn(cmd, args, directEnv ? { cwd: PROJECT_DIR, env: directEnv } : { cwd: PROJECT_DIR })
   );
+  procRef = proc;
+  const exitPromise = proc.exit.catch(() => -1);
+  exitPromiseRef = exitPromise;
   activeProcess = proc;
+  activeProcessExit = exitPromise;
 
   proc.output.pipeTo(
     new WritableStream({
       write(data) {
-        callbacks.onOutput(stripAnsi(data));
+        if (isCurrent()) callbacks.onOutput(stripAnsi(data));
       },
     })
   );
@@ -416,12 +791,27 @@ export async function runProjectInWebContainer(
   }
   if (activeProcess === proc) {
     activeProcess = null;
+    activeProcessExit = null;
   }
-  callbacks.onPhaseChange(
-    exitCode === 0 ? "exited" : "error",
-    `Process exited with code ${exitCode}`
-  );
-  callbacks.onExit(exitCode);
+  if (activeStaticServer?.proc === proc) {
+    activeStaticServer = null;
+  }
+  if (isStaticMode) {
+    if (activeStaticServerSeq === projectRunSeq) {
+      activeStaticServerCallbacks?.onPhaseChange(
+        exitCode === 0 ? "exited" : "error",
+        `Process exited with code ${exitCode}`
+      );
+      activeStaticServerCallbacks?.onExit(exitCode);
+      activeStaticServerCallbacks = null;
+    }
+  } else if (isCurrent()) {
+    callbacks.onPhaseChange(
+      exitCode === 0 ? "exited" : "error",
+      `Process exited with code ${exitCode}`
+    );
+    callbacks.onExit(exitCode);
+  }
 }
 
 export interface ApiPreviewRequest {
