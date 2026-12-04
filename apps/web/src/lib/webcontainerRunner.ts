@@ -29,22 +29,76 @@ const WORKSPACE_DIR = "workspace";
 const RUNS_DIR = `${WORKSPACE_DIR}/.runs`;
 const DONE_PREFIX = "__WC_DONE__:";
 const READY_TOKEN = "__WC_READY__";
+const REQ_BEGIN_PREFIX = "__WC_REQ_B__:";
+const REQ_END_PREFIX = "__WC_REQ_E__:";
+const RES_BEGIN_PREFIX = "__WC_RES_B__:";
+const RES_END_PREFIX = "__WC_RES_E__:";
+const RES_LINE_PREFIX = "!WC:";
+const MAX_INLINE_REQ_B64 = 65_536;
+const MAX_INLINE_RES_B64 = 32_768;
 
 let bootPromise: Promise<WebContainer> | null = null;
 let installedDepsHash: string | null = null;
 let lastPackageJson: string | null = null;
 let runCounter = 0;
+const baseWorkspaceMounted = new WeakSet<WebContainer>();
+const sentFixtureHashes = new Set<string>();
 
-interface HotWorker {
-  proc: WebContainerProcess;
-  writer: WritableStreamDefaultWriter<string>;
-  pending: Map<
-    string,
-    {
-      resolve: () => void;
-      reject: (err: Error) => void;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function utf8ToBase64(str: string): string {
+  const bytes = textEncoder.encode(str);
+  if (bytes.length <= 0x8000) {
+    return btoa(String.fromCharCode(...bytes));
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(chunks.join(""));
+}
+
+function base64ToUtf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return textDecoder.decode(bytes);
+}
+
+function hashFixtures(files: Array<{ path: string; content: string }>): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < files.length; i++) {
+    const p = files[i].path;
+    const c = files[i].content;
+    for (let j = 0; j < p.length; j++) {
+      const ch = p.charCodeAt(j);
+      h1 = Math.imul(h1 ^ ch, 0x01000193);
+      h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
     }
-  >;
+    h1 = Math.imul(h1 ^ 0xff, 0x01000193);
+    h2 = Math.imul(h2 ^ 0xff, 0x85ebca6b);
+    for (let j = 0; j < c.length; j++) {
+      const ch = c.charCodeAt(j);
+      h1 = Math.imul(h1 ^ ch, 0x01000193);
+      h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+    }
+    h1 = Math.imul(h1 ^ 0xfe, 0x01000193);
+    h2 = Math.imul(h2 ^ 0xfe, 0x85ebca6b);
+  }
+  return `${files.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+function formatInlineRequest(runKey: string, reqB64: string): string {
+  let out = `${REQ_BEGIN_PREFIX}${runKey}\n`;
+  for (let i = 0; i < reqB64.length; i += 1024) {
+    out += `>${reqB64.slice(i, i + 1024)}\n`;
+  }
+  out += `${REQ_END_PREFIX}${runKey}\n`;
+  return out;
 }
 
 interface WorkerResultFile {
@@ -52,6 +106,19 @@ interface WorkerResultFile {
   stdout: string;
   tests?: TestCaseResult[];
   error?: string;
+  needFixtures?: boolean;
+}
+
+interface HotWorker {
+  proc: WebContainerProcess;
+  writer: WritableStreamDefaultWriter<string>;
+  pending: Map<
+    string,
+    {
+      resolve: (res: WorkerResultFile | null) => void;
+      reject: (err: Error) => void;
+    }
+  >;
 }
 
 let workerPromise: Promise<HotWorker> | null = null;
@@ -230,8 +297,9 @@ export default test;
 
 /**
  * Persistent in-container Node.js worker daemon.
- * Uses file-based IPC (__job__.json / __result__.json) with tiny single-line
- * signals so WebContainer's 80-column PTY can never line-wrap or corrupt JSON.
+ * Uses chunked, column-safe base64 stdin/stdout framing for small payloads
+ * (<64KB request / <32KB result) with transparent __job__.json / __result__.json
+ * disk fallback for oversized payloads.
  */
 const WORKER_SCRIPT = `
 import fs from "node:fs";
@@ -241,11 +309,21 @@ import { __resetHarness__, __runAll__ } from "./__test_harness__.mjs";
 
 const DONE_PREFIX = ${JSON.stringify(DONE_PREFIX)};
 const READY_TOKEN = ${JSON.stringify(READY_TOKEN)};
+const REQ_BEGIN_PREFIX = ${JSON.stringify(REQ_BEGIN_PREFIX)};
+const REQ_END_PREFIX = ${JSON.stringify(REQ_END_PREFIX)};
+const RES_BEGIN_PREFIX = ${JSON.stringify(RES_BEGIN_PREFIX)};
+const RES_END_PREFIX = ${JSON.stringify(RES_END_PREFIX)};
+const RES_LINE_PREFIX = ${JSON.stringify(RES_LINE_PREFIX)};
+const MAX_INLINE_RES_B64 = ${MAX_INLINE_RES_B64};
+
 const origStdoutWrite = process.stdout.write.bind(process.stdout);
 const origStderrWrite = process.stderr.write.bind(process.stderr);
 const origExit = process.exit.bind(process);
 const baseCwd = process.cwd();
+const absRunsRoot = path.resolve(baseCwd, ".runs");
 const seenJobs = new Set();
+const fixtureCache = new Map();
+let prevRunDir = null;
 
 class ExitSignal extends Error {
   constructor(code) {
@@ -254,22 +332,74 @@ class ExitSignal extends Error {
   }
 }
 
-async function handleRunId(runKey) {
-  const absRunDir = path.resolve(baseCwd, ".runs", runKey);
-  const jobFile = path.join(absRunDir, "__job__.json");
-  const resultFile = path.join(absRunDir, "__result__.json");
-
-  let job;
-  try {
-    job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
-  } catch (err) {
-    fs.writeFileSync(
-      resultFile,
-      JSON.stringify({ exitCode: 1, stdout: "", error: "Failed to read job: " + String(err) }),
-      "utf8"
-    );
-    origStdoutWrite("\\n" + DONE_PREFIX + runKey + "\\n");
+function sendResult(runKey, absRunDir, resultPayload, forceInline) {
+  const json = JSON.stringify(resultPayload);
+  const b64 = Buffer.from(json, "utf8").toString("base64");
+  if (forceInline || b64.length <= MAX_INLINE_RES_B64) {
+    let out = "\\n" + RES_BEGIN_PREFIX + runKey + "\\n";
+    for (let i = 0; i < b64.length; i += 160) {
+      out += RES_LINE_PREFIX + b64.slice(i, i + 160) + "\\n";
+    }
+    out += RES_END_PREFIX + runKey + "\\n";
+    origStdoutWrite(out);
     return;
+  }
+  const resultFile = path.join(absRunDir, "__result__.json");
+  fs.mkdirSync(absRunDir, { recursive: true });
+  fs.writeFileSync(resultFile, json, "utf8");
+  origStdoutWrite("\\n" + DONE_PREFIX + runKey + "\\n");
+}
+
+async function executeJob(runKey, job, writeDiskFiles) {
+  const absRunDir = path.join(absRunsRoot, runKey);
+
+  if (writeDiskFiles) {
+    let filesToWrite = job.files;
+    if (job.fixtureHash) {
+      if (Array.isArray(filesToWrite)) {
+        if (fixtureCache.size >= 24) {
+          const oldestKey = fixtureCache.keys().next().value;
+          if (oldestKey !== undefined) fixtureCache.delete(oldestKey);
+        }
+        fixtureCache.set(job.fixtureHash, filesToWrite);
+      } else {
+        filesToWrite = fixtureCache.get(job.fixtureHash);
+        if (!filesToWrite) {
+          sendResult(
+            runKey,
+            absRunDir,
+            { needFixtures: true, exitCode: 1, stdout: "" },
+            true
+          );
+          return;
+        }
+      }
+    }
+
+    const createdDirs = new Set([absRunDir]);
+    fs.mkdirSync(absRunDir, { recursive: true });
+
+    const writeRel = (relPath, content) => {
+      const safeRel = String(relPath).replace(/^\\/+/, "");
+      const fullPath = path.join(absRunDir, safeRel);
+      const dir = path.dirname(fullPath);
+      if (!createdDirs.has(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+        createdDirs.add(dir);
+      }
+      fs.writeFileSync(fullPath, content, "utf8");
+    };
+
+    if (Array.isArray(filesToWrite)) {
+      for (let i = 0; i < filesToWrite.length; i++) {
+        const f = filesToWrite[i];
+        writeRel(f.path, f.content);
+      }
+    }
+    writeRel(job.entryFilename, job.code ?? "");
+    if (job.testFilename && job.testCode != null) {
+      writeRel(job.testFilename, job.testCode);
+    }
   }
 
   const { mode, entryFilename, testFilename, cliArgs } = job;
@@ -348,12 +478,61 @@ async function handleRunId(runKey) {
     }
   }
 
-  fs.writeFileSync(resultFile, JSON.stringify(resultPayload), "utf8");
-  origStdoutWrite("\\n" + DONE_PREFIX + runKey + "\\n");
+  sendResult(runKey, absRunDir, resultPayload, false);
+
+  const toRemove = prevRunDir;
+  prevRunDir = absRunDir;
+  if (toRemove && toRemove !== absRunDir) {
+    setImmediate(() => {
+      try {
+        fs.rmSync(toRemove, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    });
+  }
+}
+
+async function handleFileRunId(runKey) {
+  const absRunDir = path.join(absRunsRoot, runKey);
+  const jobFile = path.join(absRunDir, "__job__.json");
+
+  let job;
+  try {
+    job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  } catch (err) {
+    sendResult(
+      runKey,
+      absRunDir,
+      { exitCode: 1, stdout: "", error: "Failed to read job: " + String(err) },
+      false
+    );
+    return;
+  }
+
+  await executeJob(runKey, job, false);
 }
 
 let pendingChain = Promise.resolve();
 let stdinBuf = "";
+let activeReqKey = null;
+let activeReqChunks = [];
+
+function enqueue(runKey, fn) {
+  if (seenJobs.has(runKey)) return;
+  seenJobs.add(runKey);
+  pendingChain = pendingChain.then(() =>
+    fn().catch((err) => {
+      const absRunDir = path.join(absRunsRoot, runKey);
+      sendResult(
+        runKey,
+        absRunDir,
+        { exitCode: 1, stdout: "", error: String(err && err.stack ? err.stack : err) },
+        false
+      );
+    })
+  );
+}
 
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -361,25 +540,49 @@ process.stdin.on("data", (chunk) => {
   const parts = stdinBuf.split(/[\\r\\n]+/);
   stdinBuf = parts.pop() ?? "";
   for (const part of parts) {
-    const token = part.trim();
-    if (!/^r\\d+$/.test(token)) continue;
-    if (seenJobs.has(token)) continue;
-    seenJobs.add(token);
-    pendingChain = pendingChain.then(() =>
-      handleRunId(token).catch((err) => {
-        const resultFile = path.resolve(baseCwd, ".runs", token, "__result__.json");
-        try {
-          fs.writeFileSync(
-            resultFile,
-            JSON.stringify({ exitCode: 1, stdout: "", error: String(err) }),
-            "utf8"
-          );
-        } catch {
-          // ignore
-        }
-        origStdoutWrite("\\n" + DONE_PREFIX + token + "\\n");
-      })
-    );
+    const line = part.trim();
+    if (!line) continue;
+
+    if (activeReqKey !== null) {
+      if (line === REQ_END_PREFIX + activeReqKey) {
+        const reqKey = activeReqKey;
+        const b64 = activeReqChunks.join("");
+        activeReqKey = null;
+        activeReqChunks = [];
+        enqueue(reqKey, async () => {
+          const job = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+          await executeJob(reqKey, job, true);
+        });
+        continue;
+      }
+      if (line.startsWith(REQ_BEGIN_PREFIX)) {
+        activeReqKey = line.slice(REQ_BEGIN_PREFIX.length).trim();
+        activeReqChunks = [];
+        continue;
+      }
+      if (line.startsWith(">")) {
+        activeReqChunks.push(line.slice(1));
+      }
+      continue;
+    }
+
+    if (line.startsWith(REQ_BEGIN_PREFIX)) {
+      activeReqKey = line.slice(REQ_BEGIN_PREFIX.length).trim();
+      activeReqChunks = [];
+      continue;
+    }
+
+    if (line.startsWith("RFILE:")) {
+      const token = line.slice(6).trim();
+      if (/^r\\d+$/.test(token)) {
+        enqueue(token, () => handleFileRunId(token));
+      }
+      continue;
+    }
+
+    if (/^r\\d+$/.test(line)) {
+      enqueue(line, () => handleFileRunId(line));
+    }
   }
 });
 
@@ -387,23 +590,33 @@ origStdoutWrite("\\n" + READY_TOKEN + "\\n");
 `;
 
 async function ensureBaseWorkspace(wc: WebContainer): Promise<void> {
-  await wc.fs.mkdir(RUNS_DIR, { recursive: true });
-  await Promise.all([
-    wc.fs.writeFile(`${WORKSPACE_DIR}/__test_harness__.mjs`, TEST_HARNESS_SCRIPT),
-    wc.fs.writeFile(`${WORKSPACE_DIR}/__runner__.mjs`, WORKER_SCRIPT),
-  ]);
+  if (baseWorkspaceMounted.has(wc)) return;
+
+  const workspaceEntries: Record<string, unknown> = {
+    ".runs": { directory: {} },
+    "__test_harness__.mjs": { file: { contents: TEST_HARNESS_SCRIPT } },
+    "__runner__.mjs": { file: { contents: WORKER_SCRIPT } },
+  };
   if (!lastPackageJson) {
     const defaultPkg = JSON.stringify(
       { name: "challenge-workspace", private: true, type: "module" },
       null,
       2
     );
-    await wc.fs.writeFile(`${WORKSPACE_DIR}/package.json`, defaultPkg);
+    workspaceEntries["package.json"] = { file: { contents: defaultPkg } };
     lastPackageJson = defaultPkg;
   }
+
+  await wc.mount({
+    [WORKSPACE_DIR]: {
+      directory: workspaceEntries,
+    },
+  } as Parameters<WebContainer["mount"]>[0]);
+  baseWorkspaceMounted.add(wc);
 }
 
 function resetWorker(reason?: string): void {
+  sentFixtureHashes.clear();
   const existing = workerPromise;
   workerPromise = null;
   if (existing) {
@@ -441,7 +654,7 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
     const pending = new Map<
       string,
       {
-        resolve: () => void;
+        resolve: (res: WorkerResultFile | null) => void;
         reject: (err: Error) => void;
       }
     >();
@@ -452,6 +665,27 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
     });
 
     let buffer = "";
+    let activeResRunKey: string | null = null;
+    let activeResChunks: string[] = [];
+
+    const finishResBlock = () => {
+      if (activeResRunKey === null) return;
+      const b64 = activeResChunks.join("");
+      const finishedKey = activeResRunKey;
+      activeResRunKey = null;
+      activeResChunks = [];
+      const entry = pending.get(finishedKey);
+      if (entry) {
+        pending.delete(finishedKey);
+        try {
+          const payload = JSON.parse(base64ToUtf8(b64)) as WorkerResultFile;
+          entry.resolve(payload);
+        } catch (err) {
+          entry.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    };
+
     void proc.output
       .pipeTo(
         new WritableStream({
@@ -460,8 +694,32 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
             const lines = buffer.split(/[\r\n]+/);
             buffer = lines.pop() ?? "";
             for (const rawLine of lines) {
-              const line = stripAnsi(rawLine).trim();
+              const line = (
+                rawLine.indexOf("\x1b") !== -1 ? stripAnsi(rawLine) : rawLine
+              ).trim();
               if (!line) continue;
+
+              if (activeResRunKey !== null) {
+                if (line === `${RES_END_PREFIX}${activeResRunKey}`) {
+                  finishResBlock();
+                  continue;
+                }
+                if (line.startsWith(RES_BEGIN_PREFIX)) {
+                  activeResRunKey = line.slice(RES_BEGIN_PREFIX.length).trim();
+                  activeResChunks = [];
+                  continue;
+                }
+                if (line.startsWith(RES_LINE_PREFIX)) {
+                  activeResChunks.push(line.slice(RES_LINE_PREFIX.length));
+                }
+                continue;
+              }
+
+              if (line.startsWith(RES_BEGIN_PREFIX)) {
+                activeResRunKey = line.slice(RES_BEGIN_PREFIX.length).trim();
+                activeResChunks = [];
+                continue;
+              }
               if (line.includes(READY_TOKEN)) {
                 resolveReady?.();
                 resolveReady = null;
@@ -476,7 +734,7 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
                 const entry = pending.get(runKey);
                 if (entry) {
                   pending.delete(runKey);
-                  entry.resolve();
+                  entry.resolve(null);
                 }
               }
             }
@@ -487,6 +745,7 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
 
     void proc.exit.then(() => {
       if (workerPromise) {
+        sentFixtureHashes.clear();
         for (const [, p] of pending) {
           p.reject(new Error("Node.js runner exited unexpectedly"));
         }
@@ -509,6 +768,7 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
 
     return { proc, writer, pending };
   })().catch((err) => {
+    sentFixtureHashes.clear();
     workerPromise = null;
     throw err;
   });
@@ -811,84 +1071,132 @@ export async function runChallengeInWebContainer(
 
     onStatus?.("running");
 
-    // Write this run's files into a fresh isolated directory so ESM never serves stale cache
-    const id = ++runCounter;
-    const runKey = `r${id}`;
-    const fullRunDir = `${RUNS_DIR}/${runKey}`;
+    const worker = await perf.measure("workerGetMs", () => getHotWorker(wc));
 
     const isTs = entryFilename.endsWith(".ts") || entryFilename.endsWith(".mts");
     const testFilename = isTs ? "__challenge__.test.ts" : "__challenge__.test.mjs";
+    const parsedCliArgs = mode === "run" ? parseShellArgs(cliArgs) : [];
+    const rewrittenTestCode =
+      (mode === "sample-test" || mode === "attempt") && testCode
+        ? rewriteNodeTestImports(testCode)
+        : undefined;
 
-    const jobPayload = JSON.stringify({
-      mode,
-      entryFilename,
-      testFilename,
-      cliArgs: mode === "run" ? parseShellArgs(cliArgs) : [],
-    });
+    const fixtureFiles = files
+      .filter((f) => f.path !== "package.json" && f.path !== entryFilename)
+      .map((f) => ({ path: f.path, content: f.content }));
+    const fixtureHash =
+      fixtureFiles.length > 0 ? hashFixtures(fixtureFiles) : undefined;
 
-    await perf.measure("fsWriteMs", async () => {
-      await wc.fs.mkdir(fullRunDir, { recursive: true });
+    const sendRun = async (
+      forceIncludeFixtures: boolean
+    ): Promise<{ timedOut: boolean; response: WorkerResultFile | null; runKey: string }> => {
+      const id = ++runCounter;
+      const runKey = `r${id}`;
+      const fullRunDir = `${RUNS_DIR}/${runKey}`;
 
-      const writes: Promise<void>[] = [
-        writeFileEnsuringDir(wc, `${fullRunDir}/${entryFilename}`, code),
-        wc.fs.writeFile(`${fullRunDir}/__job__.json`, jobPayload),
-      ];
+      const includeFixtures =
+        fixtureFiles.length > 0 &&
+        (forceIncludeFixtures || !fixtureHash || !sentFixtureHashes.has(fixtureHash));
 
-      for (const f of files) {
-        if (f.path === "package.json") continue;
-        writes.push(writeFileEnsuringDir(wc, `${fullRunDir}/${f.path}`, f.content));
-      }
+      const inlineReq = {
+        mode,
+        entryFilename,
+        testFilename,
+        cliArgs: parsedCliArgs,
+        code,
+        ...(rewrittenTestCode !== undefined ? { testCode: rewrittenTestCode } : {}),
+        ...(fixtureHash ? { fixtureHash } : {}),
+        ...(includeFixtures ? { files: fixtureFiles } : {}),
+      };
 
-      if ((mode === "sample-test" || mode === "attempt") && testCode) {
-        writes.push(
-          writeFileEnsuringDir(
-            wc,
-            `${fullRunDir}/${testFilename}`,
-            rewriteNodeTestImports(testCode)
-          )
-        );
-      }
+      const inlineReqB64 = utf8ToBase64(JSON.stringify(inlineReq));
+      let stdinMessage: string;
 
-      await Promise.all(writes);
-    });
-
-    const worker = await perf.measure("workerGetMs", () => getHotWorker(wc));
-
-    let timedOut = false;
-    await perf.measure("execMs", () =>
-      new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          timedOut = true;
-          worker.pending.delete(runKey);
-          resetWorker("Execution timed out");
-          void getHotWorker(wc).catch(() => {});
-          resolve();
-        }, timeoutMs);
-
-        worker.pending.set(runKey, {
-          resolve: () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
+      if (inlineReqB64.length <= MAX_INLINE_REQ_B64) {
+        perf.record("fsWriteMs", 0);
+        stdinMessage = formatInlineRequest(runKey, inlineReqB64);
+        if (fixtureHash && includeFixtures) {
+          sentFixtureHashes.add(fixtureHash);
+        }
+      } else {
+        const jobPayload = JSON.stringify({
+          mode,
+          entryFilename,
+          testFilename,
+          cliArgs: parsedCliArgs,
         });
 
-        void worker.writer.write(`${runKey}\n`).catch((err) => {
-          clearTimeout(timer);
-          worker.pending.delete(runKey);
-          reject(err instanceof Error ? err : new Error(String(err)));
+        await perf.measure("fsWriteMs", async () => {
+          await wc.fs.mkdir(fullRunDir, { recursive: true });
+
+          const writes: Promise<void>[] = [
+            writeFileEnsuringDir(wc, `${fullRunDir}/${entryFilename}`, code),
+            wc.fs.writeFile(`${fullRunDir}/__job__.json`, jobPayload),
+          ];
+
+          for (const f of fixtureFiles) {
+            writes.push(writeFileEnsuringDir(wc, `${fullRunDir}/${f.path}`, f.content));
+          }
+
+          if (rewrittenTestCode !== undefined) {
+            writes.push(
+              writeFileEnsuringDir(
+                wc,
+                `${fullRunDir}/${testFilename}`,
+                rewrittenTestCode
+              )
+            );
+          }
+
+          await Promise.all(writes);
         });
-      })
-    );
+        stdinMessage = `RFILE:${runKey}\n`;
+      }
+
+      let didTimeout = false;
+      const workerResponse = await perf.measure("execMs", () =>
+        new Promise<WorkerResultFile | null>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            didTimeout = true;
+            worker.pending.delete(runKey);
+            resetWorker("Execution timed out");
+            void getHotWorker(wc).catch(() => {});
+            resolve(null);
+          }, timeoutMs);
+
+          worker.pending.set(runKey, {
+            resolve: (res) => {
+              clearTimeout(timer);
+              resolve(res);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+
+          void worker.writer.write(stdinMessage).catch((err) => {
+            clearTimeout(timer);
+            worker.pending.delete(runKey);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          });
+        })
+      );
+
+      return { timedOut: didTimeout, response: workerResponse, runKey };
+    };
+
+    let runResult = await sendRun(false);
+    if (!runResult.timedOut && runResult.response?.needFixtures) {
+      if (fixtureHash) sentFixtureHashes.delete(fixtureHash);
+      runResult = await sendRun(true);
+    }
 
     onStatus?.("ready");
 
     const durationMs = Math.round(performance.now() - startedAt);
 
-    if (timedOut) {
+    if (runResult.timedOut) {
       perf.finish();
       return {
         mode,
@@ -904,16 +1212,19 @@ export async function runChallengeInWebContainer(
       };
     }
 
-    const rawResult = await perf.measure("resultReadMs", () =>
-      wc.fs.readFile(`${fullRunDir}/__result__.json`, "utf-8")
-    );
-    const response = JSON.parse(rawResult) as WorkerResultFile;
+    let response = runResult.response;
+    if (!response) {
+      const fullRunDir = `${RUNS_DIR}/${runResult.runKey}`;
+      const rawResult = await perf.measure("resultReadMs", () =>
+        wc.fs.readFile(`${fullRunDir}/__result__.json`, "utf-8")
+      );
+      response = JSON.parse(rawResult) as WorkerResultFile;
 
-    // Clean up previous run directory in the background (non-blocking)
-    if (id > 1) {
       void wc.fs
-        .rm(`${RUNS_DIR}/r${id - 1}`, { recursive: true, force: true })
+        .rm(fullRunDir, { recursive: true, force: true })
         .catch(() => {});
+    } else {
+      perf.record("resultReadMs", 0);
     }
 
     perf.finish();
