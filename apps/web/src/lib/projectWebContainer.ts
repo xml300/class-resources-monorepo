@@ -3,7 +3,12 @@ import {
   type WebContainer,
   type WebContainerProcess,
 } from "@webcontainer/api";
-import { bootSharedWebContainer, stripAnsi } from "./webcontainerRunner";
+import {
+  base64ToUtf8,
+  bootSharedWebContainer,
+  stripAnsi,
+  utf8ToBase64,
+} from "./webcontainerRunner";
 import { startPerfRun } from "./webcontainerPerf";
 
 export type ProjectRunnerPhase =
@@ -319,6 +324,7 @@ export async function runProjectInWebContainer(
   });
 
   if (depsSignature && !canReuseNodeModules) {
+    void ensureApiWorker(wc).catch(() => {});
     callbacks.onPhaseChange(
       "installing",
       "Installing dependencies (npm install)..."
@@ -360,6 +366,7 @@ export async function runProjectInWebContainer(
       perf.finish();
       finishedPerf = true;
     }
+    void ensureApiWorker(wc).catch(() => {});
     callbacks.onPhaseChange("server-ready", `Listening on port ${port}`);
     callbacks.onServerReady(url, port);
   });
@@ -434,84 +441,387 @@ export interface ApiPreviewResponse {
   body: string;
 }
 
-const API_CLIENT_SCRIPT_PATH = "__api_preview_client__.mjs";
-const API_CLIENT_START_MARKER = "__API_PREVIEW_JSON_START__";
-const API_CLIENT_END_MARKER = "__API_PREVIEW_JSON_END__";
+const API_WORKER_SCRIPT_PATH = "__api_worker__.mjs";
+const API_READY_TOKEN = "__API_READY__";
+const API_REQ_BEGIN_PREFIX = "__API_REQ_B__:";
+const API_REQ_END_PREFIX = "__API_REQ_E__:";
+const API_REQ_FILE_PREFIX = "__API_REQ_F__:";
+const API_RES_BEGIN_PREFIX = "__API_RES_B__:";
+const API_RES_END_PREFIX = "__API_RES_E__:";
+const API_RES_FILE_PREFIX = "__API_RES_F__:";
+const API_RES_LINE_PREFIX = "!API:";
+const MAX_API_INLINE_REQ_B64 = 65_536;
+const MAX_API_INLINE_RES_B64 = 32_768;
 
-const API_CLIENT_SCRIPT = `
+const API_WORKER_SCRIPT = `
 import http from "node:http";
 import fs from "node:fs";
 
-const payloadPath = process.argv[2];
-const reqSpec = JSON.parse(fs.readFileSync(payloadPath, "utf8"));
-const start = Date.now();
+const READY_TOKEN = ${JSON.stringify(API_READY_TOKEN)};
+const REQ_BEGIN_PREFIX = ${JSON.stringify(API_REQ_BEGIN_PREFIX)};
+const REQ_END_PREFIX = ${JSON.stringify(API_REQ_END_PREFIX)};
+const REQ_FILE_PREFIX = ${JSON.stringify(API_REQ_FILE_PREFIX)};
+const RES_BEGIN_PREFIX = ${JSON.stringify(API_RES_BEGIN_PREFIX)};
+const RES_END_PREFIX = ${JSON.stringify(API_RES_END_PREFIX)};
+const RES_FILE_PREFIX = ${JSON.stringify(API_RES_FILE_PREFIX)};
+const RES_LINE_PREFIX = ${JSON.stringify(API_RES_LINE_PREFIX)};
+const MAX_INLINE_RES_B64 = ${MAX_API_INLINE_RES_B64};
 
-const normalizedPath = reqSpec.path.startsWith("/") ? reqSpec.path : "/" + reqSpec.path;
-const method = (reqSpec.method || "GET").toUpperCase();
-const headers = { ...(reqSpec.headers || {}) };
-const hasBody =
-  reqSpec.body !== undefined &&
-  reqSpec.body !== null &&
-  reqSpec.body !== "" &&
-  method !== "GET" &&
-  method !== "HEAD";
+const keepAliveAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 16,
+  maxFreeSockets: 8,
+});
 
-const bodyBuffer = hasBody ? Buffer.from(reqSpec.body, "utf8") : null;
-if (bodyBuffer && !Object.keys(headers).some((k) => k.toLowerCase() === "content-length")) {
-  headers["Content-Length"] = String(bodyBuffer.length);
-}
-
-const req = http.request(
-  {
-    hostname: "127.0.0.1",
-    port: reqSpec.port,
-    path: normalizedPath,
-    method,
-    headers,
-    timeout: 15000,
-  },
-  (res) => {
-    const chunks = [];
-    res.on("data", (chunk) => chunks.push(chunk));
-    res.on("end", () => {
-      const buf = Buffer.concat(chunks);
-      const resHeaders = {};
-      for (const [k, v] of Object.entries(res.headers)) {
-        resHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v ?? "");
-      }
-      const result = {
-        status: res.statusCode || 0,
-        statusText: res.statusMessage || "",
-        durationMs: Date.now() - start,
-        sizeBytes: buf.length,
-        headers: resHeaders,
-        body: buf.toString("utf8"),
-      };
-      process.stdout.write("${API_CLIENT_START_MARKER}" + JSON.stringify(result) + "${API_CLIENT_END_MARKER}\\n");
-    });
+function writeInlineFrame(reqId, json) {
+  const b64 = Buffer.from(json, "utf8").toString("base64");
+  let out = "\\n" + RES_BEGIN_PREFIX + reqId + "\\n";
+  for (let i = 0; i < b64.length; i += 160) {
+    out += RES_LINE_PREFIX + b64.slice(i, i + 160) + "\\n";
   }
-);
-
-req.on("timeout", () => {
-  req.destroy(new Error("Request timed out after 15s"));
-});
-
-req.on("error", (err) => {
-  const result = {
-    error: err.message || "Request failed",
-    durationMs: Date.now() - start,
-  };
-  process.stdout.write("${API_CLIENT_START_MARKER}" + JSON.stringify(result) + "${API_CLIENT_END_MARKER}\\n");
-});
-
-if (bodyBuffer) {
-  req.write(bodyBuffer);
+  out += RES_END_PREFIX + reqId + "\\n";
+  process.stdout.write(out);
 }
-req.end();
+
+function emitResponse(reqId, result) {
+  const json = JSON.stringify(result);
+  const byteLen = Buffer.byteLength(json, "utf8");
+  if (Math.ceil(byteLen / 3) * 4 <= MAX_INLINE_RES_B64) {
+    writeInlineFrame(reqId, json);
+    return;
+  }
+  const resFile = "__api_res_" + reqId + ".json";
+  fs.promises
+    .writeFile(resFile, json, "utf8")
+    .then(() => {
+      process.stdout.write("\\n" + RES_FILE_PREFIX + reqId + "\\n");
+    })
+    .catch((err) => {
+      writeInlineFrame(
+        reqId,
+        JSON.stringify({
+          error: (err && err.message) || "Failed to write large response",
+          durationMs: result.durationMs || 0,
+        })
+      );
+    });
+}
+
+function dispatchRequest(reqId, reqSpec) {
+  const start = Date.now();
+  const normalizedPath = reqSpec.path.startsWith("/") ? reqSpec.path : "/" + reqSpec.path;
+  const method = (reqSpec.method || "GET").toUpperCase();
+  const headers = { ...(reqSpec.headers || {}) };
+  const hasBody =
+    reqSpec.body !== undefined &&
+    reqSpec.body !== null &&
+    reqSpec.body !== "" &&
+    method !== "GET" &&
+    method !== "HEAD";
+
+  const bodyBuffer = hasBody ? Buffer.from(reqSpec.body, "utf8") : null;
+  if (
+    bodyBuffer &&
+    !Object.keys(headers).some((k) => k.toLowerCase() === "content-length")
+  ) {
+    headers["Content-Length"] = String(bodyBuffer.length);
+  }
+
+  let settled = false;
+  let canRetry = true;
+
+  const settleOnce = (payload) => {
+    if (settled) return;
+    settled = true;
+    emitResponse(reqId, payload);
+  };
+
+  const sendAttempt = () => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: reqSpec.port,
+        path: normalizedPath,
+        method,
+        headers,
+        agent: keepAliveAgent,
+        timeout: 15000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const buf = Buffer.concat(chunks);
+          const resHeaders = {};
+          for (const [k, v] of Object.entries(res.headers)) {
+            resHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v ?? "");
+          }
+          settleOnce({
+            status: res.statusCode || 0,
+            statusText: res.statusMessage || "",
+            durationMs: Date.now() - start,
+            sizeBytes: buf.length,
+            headers: resHeaders,
+            body: buf.toString("utf8"),
+          });
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Request timed out after 15s"));
+    });
+
+    req.on("error", (err) => {
+      if (canRetry && req.reusedSocket && !settled) {
+        canRetry = false;
+        sendAttempt();
+        return;
+      }
+      settleOnce({
+        error: (err && err.message) || "Request failed",
+        durationMs: Date.now() - start,
+      });
+    });
+
+    if (bodyBuffer) {
+      req.write(bodyBuffer);
+    }
+    req.end();
+  };
+
+  sendAttempt();
+}
+
+let stdinBuf = "";
+let activeReqId = null;
+let activeReqChunks = [];
+
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  stdinBuf += chunk;
+  const parts = stdinBuf.split(/[\\r\\n]+/);
+  stdinBuf = parts.pop() ?? "";
+  for (const part of parts) {
+    const line = part.trim();
+    if (!line) continue;
+
+    if (activeReqId !== null) {
+      if (line === REQ_END_PREFIX + activeReqId) {
+        const reqId = activeReqId;
+        const b64 = activeReqChunks.join("");
+        activeReqId = null;
+        activeReqChunks = [];
+        try {
+          const reqSpec = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+          dispatchRequest(reqId, reqSpec);
+        } catch (err) {
+          emitResponse(reqId, {
+            error: (err && err.message) || "Invalid request payload",
+            durationMs: 0,
+          });
+        }
+        continue;
+      }
+      if (line.startsWith(REQ_BEGIN_PREFIX)) {
+        activeReqId = line.slice(REQ_BEGIN_PREFIX.length).trim();
+        activeReqChunks = [];
+        continue;
+      }
+      if (line.startsWith(">")) {
+        activeReqChunks.push(line.slice(1));
+      }
+      continue;
+    }
+
+    if (line.startsWith(REQ_BEGIN_PREFIX)) {
+      activeReqId = line.slice(REQ_BEGIN_PREFIX.length).trim();
+      activeReqChunks = [];
+      continue;
+    }
+
+    if (line.startsWith(REQ_FILE_PREFIX)) {
+      const reqId = line.slice(REQ_FILE_PREFIX.length).trim();
+      const reqFile = "__api_req_" + reqId + ".json";
+      fs.promises
+        .readFile(reqFile, "utf8")
+        .then((raw) => {
+          void fs.promises.unlink(reqFile).catch(() => {});
+          dispatchRequest(reqId, JSON.parse(raw));
+        })
+        .catch((err) => {
+          emitResponse(reqId, {
+            error: (err && err.message) || "Failed to read request file",
+            durationMs: 0,
+          });
+        });
+    }
+  }
+});
+
+process.stdout.write("\\n" + READY_TOKEN + "\\n");
 `;
 
-let apiClientScriptWritten = false;
+type ApiWorkerResult =
+  | ApiPreviewResponse
+  | { error: string; durationMs: number };
+
+interface ApiWorker {
+  proc: WebContainerProcess;
+  send: (msg: string) => Promise<void>;
+  pending: Map<
+    string,
+    {
+      resolve: (res: ApiWorkerResult | null) => void;
+      reject: (err: Error) => void;
+    }
+  >;
+}
+
+const apiScriptMounted = new WeakSet<WebContainer>();
+let apiWorkerPromise: Promise<ApiWorker> | null = null;
 let apiRequestCounter = 0;
+
+function formatApiInlineRequest(reqId: string, reqB64: string): string {
+  let out = `${API_REQ_BEGIN_PREFIX}${reqId}\n`;
+  for (let i = 0; i < reqB64.length; i += 1024) {
+    out += `>${reqB64.slice(i, i + 1024)}\n`;
+  }
+  out += `${API_REQ_END_PREFIX}${reqId}\n`;
+  return out;
+}
+
+async function ensureApiWorker(wc: WebContainer): Promise<ApiWorker> {
+  if (apiWorkerPromise) return apiWorkerPromise;
+
+  apiWorkerPromise = (async () => {
+    if (!apiScriptMounted.has(wc)) {
+      await wc.fs.writeFile(API_WORKER_SCRIPT_PATH, API_WORKER_SCRIPT);
+      apiScriptMounted.add(wc);
+    }
+
+    const proc = await wc.spawn("node", [API_WORKER_SCRIPT_PATH], {
+      terminal: { cols: 200, rows: 30 },
+    });
+    const writer = proc.input.getWriter();
+    let writeChain = Promise.resolve();
+    const send = (msg: string): Promise<void> => {
+      const next = writeChain.then(() => writer.write(msg));
+      writeChain = next.catch(() => {});
+      return next;
+    };
+
+    const pending = new Map<
+      string,
+      {
+        resolve: (res: ApiWorkerResult | null) => void;
+        reject: (err: Error) => void;
+      }
+    >();
+
+    let resolveReady: (() => void) | null = null;
+    const readyPromise = new Promise<void>((res) => {
+      resolveReady = res;
+    });
+
+    let buffer = "";
+    let activeResReqId: string | null = null;
+    let activeResChunks: string[] = [];
+
+    const finishResBlock = () => {
+      if (activeResReqId === null) return;
+      const b64 = activeResChunks.join("");
+      const reqId = activeResReqId;
+      activeResReqId = null;
+      activeResChunks = [];
+      const entry = pending.get(reqId);
+      if (entry) {
+        pending.delete(reqId);
+        try {
+          const parsed = JSON.parse(base64ToUtf8(b64)) as ApiWorkerResult;
+          entry.resolve(parsed);
+        } catch (err) {
+          entry.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    };
+
+    void proc.output
+      .pipeTo(
+        new WritableStream({
+          write(chunk) {
+            buffer += chunk;
+            const lines = buffer.split(/[\r\n]+/);
+            buffer = lines.pop() ?? "";
+            for (const rawLine of lines) {
+              const line = (
+                rawLine.indexOf("\x1b") !== -1 ? stripAnsi(rawLine) : rawLine
+              ).trim();
+              if (!line) continue;
+
+              if (activeResReqId !== null) {
+                if (line === `${API_RES_END_PREFIX}${activeResReqId}`) {
+                  finishResBlock();
+                  continue;
+                }
+                if (line.startsWith(API_RES_BEGIN_PREFIX)) {
+                  activeResReqId = line.slice(API_RES_BEGIN_PREFIX.length).trim();
+                  activeResChunks = [];
+                  continue;
+                }
+                if (line.startsWith(API_RES_LINE_PREFIX)) {
+                  activeResChunks.push(line.slice(API_RES_LINE_PREFIX.length));
+                }
+                continue;
+              }
+
+              if (line.startsWith(API_RES_BEGIN_PREFIX)) {
+                activeResReqId = line.slice(API_RES_BEGIN_PREFIX.length).trim();
+                activeResChunks = [];
+                continue;
+              }
+              if (line.includes(API_READY_TOKEN)) {
+                resolveReady?.();
+                resolveReady = null;
+                continue;
+              }
+              if (line.startsWith(API_RES_FILE_PREFIX)) {
+                const reqId = line.slice(API_RES_FILE_PREFIX.length).trim();
+                const entry = pending.get(reqId);
+                if (entry) {
+                  pending.delete(reqId);
+                  entry.resolve(null);
+                }
+              }
+            }
+          },
+        })
+      )
+      .catch(() => {});
+
+    void proc.exit.then(() => {
+      if (apiWorkerPromise) {
+        for (const [, p] of pending) {
+          p.reject(new Error("API worker exited unexpectedly"));
+        }
+        pending.clear();
+        apiWorkerPromise = null;
+      }
+    });
+
+    await Promise.race([
+      readyPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+    ]);
+
+    return { proc, send, pending };
+  })().catch((err) => {
+    apiWorkerPromise = null;
+    throw err;
+  });
+
+  return apiWorkerPromise;
+}
 
 /**
  * Executes an HTTP request directly inside the WebContainer against
@@ -524,47 +834,67 @@ export async function sendApiRequestInWebContainer(
   const perf = startPerfRun("api");
   const wc = await perf.measure("bootMs", () => getProjectContainer());
 
-  if (!apiClientScriptWritten) {
-    await perf.measure("writeScriptMs", () =>
-      wc.fs.writeFile(API_CLIENT_SCRIPT_PATH, API_CLIENT_SCRIPT)
-    );
-    apiClientScriptWritten = true;
+  const wasHot = apiWorkerPromise !== null;
+  const worker = await perf.measure("writeScriptMs", () => ensureApiWorker(wc));
+  if (wasHot) {
+    perf.record("writeScriptMs", 0);
   }
 
-  const reqFile = `__api_req_${Date.now()}_${++apiRequestCounter}.json`;
-  await perf.measure("writeReqMs", () =>
-    wc.fs.writeFile(reqFile, JSON.stringify(req))
-  );
+  const reqId = `a${++apiRequestCounter}`;
+  const reqB64 = utf8ToBase64(JSON.stringify(req));
+  let stdinMsg: string;
+
+  if (reqB64.length <= MAX_API_INLINE_REQ_B64) {
+    perf.record("writeReqMs", 0);
+    stdinMsg = formatApiInlineRequest(reqId, reqB64);
+  } else {
+    const reqFile = `__api_req_${reqId}.json`;
+    await perf.measure("writeReqMs", () =>
+      wc.fs.writeFile(reqFile, JSON.stringify(req))
+    );
+    stdinMsg = `${API_REQ_FILE_PREFIX}${reqId}\n`;
+  }
 
   try {
-    const rawOutput = await perf.measure("execMs", async () => {
-      const proc = await wc.spawn("node", [API_CLIENT_SCRIPT_PATH, reqFile]);
-      let out = "";
-      const reader = proc.output.getReader();
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) out += value;
-      }
-      await proc.exit;
-      return out;
-    });
+    const inlineResult = await perf.measure("execMs", () =>
+      new Promise<ApiWorkerResult | null>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          worker.pending.delete(reqId);
+          reject(new Error("Request timed out after 15s"));
+        }, 16_000);
 
-    const startIdx = rawOutput.indexOf(API_CLIENT_START_MARKER);
-    const endIdx = rawOutput.indexOf(API_CLIENT_END_MARKER);
-    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
-      throw new Error(
-        stripAnsi(rawOutput).trim() || "No response received from API server"
-      );
-    }
+        worker.pending.set(reqId, {
+          resolve: (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
 
-    const jsonStr = rawOutput.slice(
-      startIdx + API_CLIENT_START_MARKER.length,
-      endIdx
+        void worker.send(stdinMsg).catch((err) => {
+          clearTimeout(timer);
+          worker.pending.delete(reqId);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+      })
     );
-    const parsed = JSON.parse(jsonStr) as
-      | ApiPreviewResponse
-      | { error: string; durationMs: number };
+
+    let parsed: ApiWorkerResult;
+    if (inlineResult !== null) {
+      perf.record("cleanupMs", 0);
+      parsed = inlineResult;
+    } else {
+      const resFile = `__api_res_${reqId}.json`;
+      const rawJson = await perf.measure("cleanupMs", async () => {
+        const raw = await wc.fs.readFile(resFile, "utf-8");
+        void wc.fs.rm(resFile, { force: true }).catch(() => {});
+        return raw;
+      });
+      parsed = JSON.parse(rawJson) as ApiWorkerResult;
+    }
 
     if ("error" in parsed) {
       throw new Error(parsed.error);
@@ -572,9 +902,6 @@ export async function sendApiRequestInWebContainer(
 
     return parsed;
   } finally {
-    await perf.measure("cleanupMs", () =>
-      wc.fs.rm(reqFile, { force: true }).catch(() => {})
-    );
     perf.finish();
   }
 }

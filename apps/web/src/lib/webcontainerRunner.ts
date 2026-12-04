@@ -47,7 +47,7 @@ const sentFixtureHashes = new Set<string>();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-function utf8ToBase64(str: string): string {
+export function utf8ToBase64(str: string): string {
   const bytes = textEncoder.encode(str);
   if (bytes.length <= 0x8000) {
     return btoa(String.fromCharCode(...bytes));
@@ -59,7 +59,7 @@ function utf8ToBase64(str: string): string {
   return btoa(chunks.join(""));
 }
 
-function base64ToUtf8(b64: string): string {
+export function base64ToUtf8(b64: string): string {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
