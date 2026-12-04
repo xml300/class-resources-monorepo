@@ -6,6 +6,7 @@ import {
 import {
   base64ToUtf8,
   bootSharedWebContainer,
+  isWebContainerSupported,
   stripAnsi,
   utf8ToBase64,
 } from "./webcontainerRunner";
@@ -1336,12 +1337,15 @@ export async function runCommandInProjectWebContainer(
   const perf = startPerfRun("command");
   const wc = await perf.measure("bootMs", () => getProjectContainer());
 
-  await perf.measure("syncMs", () =>
-    syncProjectFiles(wc, files, {
+  await perf.measure("syncMs", async () => {
+    if (warmMountPromise) {
+      await warmMountPromise.catch(() => {});
+    }
+    await syncProjectFiles(wc, files, {
       deleteMissing: false,
       removeNodeModules: false,
-    })
-  );
+    });
+  });
 
   const trimmed = commandLine.trim();
   if (!trimmed) {
@@ -1445,11 +1449,50 @@ export async function runCommandInProjectWebContainer(
   return { exitCode, updatedPackageJson };
 }
 
+let warmMountPromise: Promise<void> | null = null;
+let hasRunProjectOnce = false;
+
+/**
+ * Pre-warms the shared WebContainer VM, initializes the project VFS directory
+ * and initial files, and spawns the persistent project Node worker in the background
+ * so clicking Run launches immediately.
+ */
+export function warmProjectWebContainer(
+  files?: Array<{ path: string; content: string }>
+): void {
+  if (!isWebContainerSupported().supported) return;
+  void (async () => {
+    try {
+      const wc = await getProjectContainer();
+      if (!projectDirInitialized && !hasRunProjectOnce && !warmMountPromise) {
+        const task = syncProjectFiles(wc, files ?? [], {
+          deleteMissing: false,
+          removeNodeModules: false,
+        })
+          .then(() => {})
+          .finally(() => {
+            if (warmMountPromise === task) {
+              warmMountPromise = null;
+            }
+          });
+        warmMountPromise = task;
+      }
+      if (warmMountPromise) {
+        await warmMountPromise;
+      }
+      void ensureProjectWorker(wc).catch(() => {});
+    } catch {
+      // Surface errors only when the user explicitly clicks Run
+    }
+  })();
+}
+
 export async function runProjectInWebContainer(
   files: Array<{ path: string; content: string }>,
   runCommand: string,
   callbacks: ProjectRunCallbacks
 ): Promise<void> {
+  hasRunProjectOnce = true;
   const mySeq = ++projectRunSeq;
   const isCurrent = () => mySeq === projectRunSeq;
 
@@ -1463,6 +1506,10 @@ export async function runProjectInWebContainer(
 
   callbacks.onPhaseChange("booting", "Starting in-browser Node runtime...");
   const wc = await perf.measure("bootMs", () => getProjectContainer());
+
+  if (warmMountPromise) {
+    await warmMountPromise.catch(() => {});
+  }
 
   callbacks.onPhaseChange("mounting", "Mounting project files...");
   const depsSignature = getPackageDepsSignature(files);

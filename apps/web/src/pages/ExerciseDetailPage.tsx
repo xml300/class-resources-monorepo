@@ -21,6 +21,7 @@ import {
   splitExerciseSections,
 } from "../components/MarkdownContent";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
+import { warmWebContainer } from "../lib/webcontainerRunner";
 
 type SlideDirection = "next" | "prev" | "none";
 
@@ -59,6 +60,7 @@ export function ExerciseDetailPage() {
         const data = await api.getPublicExercise(id);
         if (!active) return;
         setExercise(data);
+        warmWebContainer();
         syncActiveDayNumber(data.day.dayNumber);
 
         try {

@@ -23,6 +23,7 @@ import { api } from "../lib/api";
 import { useDays } from "../context/DaysContext";
 import { ProjectWorkspace } from "../components/ProjectWorkspace";
 import { StudentSidebar } from "../layouts/StudentLayout";
+import { warmProjectWebContainer } from "../lib/projectWebContainer";
 
 const DIFFICULTY_STYLES: Record<ProjectDifficulty, string> = {
   BEGINNER:
@@ -54,6 +55,10 @@ export function ProjectDetailPage() {
       setRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    warmProjectWebContainer();
+  }, []);
 
   useEffect(() => {
     if (!id) return;

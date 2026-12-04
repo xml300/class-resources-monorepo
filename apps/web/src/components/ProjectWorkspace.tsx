@@ -47,6 +47,7 @@ import {
   runProjectInWebContainer,
   stopProjectExecution,
   updateMountedProjectFile,
+  warmProjectWebContainer,
   type ProjectRunnerPhase,
 } from "../lib/projectWebContainer";
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
@@ -473,6 +474,9 @@ export function ProjectWorkspace({
     setConsoleOutput("");
     setPhase("idle");
     void stopProjectExecution();
+    if (wcSupport.supported) {
+      warmProjectWebContainer(next.files);
+    }
   }, [project.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Stop WebContainer process on unmount

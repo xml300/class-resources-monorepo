@@ -17,6 +17,7 @@ import { useDays } from "../context/DaysContext";
 import { CodeBlock } from "../components/CodeBlock";
 import { CodeFolderWorkspace } from "../components/CodeFolderWorkspace";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
+import { warmProjectWebContainer } from "../lib/projectWebContainer";
 
 function isFetchableCodeUrl(url: string | null): boolean {
   if (!url) return false;
@@ -49,6 +50,11 @@ export function CodeDetailPage() {
         const detail = await api.getPublicCodeResource(id);
         if (!active) return;
         setResource(detail);
+        if (detail.files && detail.files.length > 0) {
+          warmProjectWebContainer(
+            detail.files.map((f) => ({ path: f.path, content: f.content }))
+          );
+        }
         syncActiveDayNumber(detail.day.dayNumber);
         const list = await api
           .getPublicCodeResources({ dayId: detail.dayId })

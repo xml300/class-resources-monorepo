@@ -37,6 +37,7 @@ import {
   runProjectInWebContainer,
   stopProjectExecution,
   updateMountedProjectFile,
+  warmProjectWebContainer,
   type ProjectRunnerPhase,
 } from "../lib/projectWebContainer";
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
@@ -212,6 +213,13 @@ export function CodeFolderWorkspace({
     setPreviewPathInput("/");
     setBottomTab("console");
   }, [resource.id, files, defaultRunCmd]);
+
+  useEffect(() => {
+    if (!wcSupport.supported) return;
+    warmProjectWebContainer(
+      files.map((f) => ({ path: f.path, content: f.content }))
+    );
+  }, [resource.id, files, wcSupport.supported]);
 
   useEffect(() => {
     return () => {

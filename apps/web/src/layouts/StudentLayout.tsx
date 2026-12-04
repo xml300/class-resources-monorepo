@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type ReactNode,
 } from "react";
@@ -106,6 +107,26 @@ export function StudentLayout() {
     () => setCollapsedPersisted(true),
     [setCollapsedPersisted]
   );
+
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const prefetch = () => {
+      void import("../lib/webcontainerRunner").catch(() => {});
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const idleId = win.requestIdleCallback(prefetch, { timeout: 2000 });
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(prefetch, 1500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   return (
     <StudentLayoutContext.Provider

@@ -52,11 +52,22 @@ export function createApp() {
   // Serve built Vite frontend from backend when available
   const indexHtmlPath = path.join(webDistDir, "index.html");
   if (fs.existsSync(indexHtmlPath)) {
-    app.use(express.static(webDistDir));
+    app.use(
+      express.static(webDistDir, {
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (path.basename(filePath) === "index.html") {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api") || req.path.startsWith("/uploads")) {
         return next();
       }
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(indexHtmlPath);
     });
   }
