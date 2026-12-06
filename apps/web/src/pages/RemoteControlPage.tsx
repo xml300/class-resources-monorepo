@@ -19,6 +19,8 @@ import {
   EyeOff,
   FastForward,
   FileCode2,
+  FilePlus,
+  FolderPlus,
   Home,
   Maximize2,
   Megaphone,
@@ -37,6 +39,7 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -68,7 +71,13 @@ export function RemoteControlPage() {
   const [slideUrlInput, setSlideUrlInput] = useState("");
   const [pointerActive, setPointerActive] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
-  const [aiMode, setAiMode] = useState<"insert" | "replace">("insert");
+  const [agentLiveType, setAgentLiveType] = useState(true);
+  const [remoteCommandInput, setRemoteCommandInput] = useState("");
+  const [creatingKind, setCreatingKind] = useState<"file" | "folder" | null>(
+    null
+  );
+  const [newPathInput, setNewPathInput] = useState("");
+  const agentChatEndRef = useRef<HTMLDivElement | null>(null);
 
   const clientIdRef = useRef(createClientId());
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -893,38 +902,188 @@ export function RemoteControlPage() {
               </select>
             )}
 
-            {/* AI Live Coder Prompt Bar (streams at 120 WPM into Host Editor) */}
-            <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3">
+            {/* Stealth AI Agent Chat Harness (phone-only chat, host executes tools & types live) */}
+            <div className="space-y-2.5 rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>AI Type (120 WPM)</span>
+                  <span>AI Agent</span>
                 </div>
-                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => setAiMode("insert")}
-                    className={`rounded-md px-2 py-0.5 font-medium transition ${
-                      aiMode === "insert"
-                        ? "bg-emerald-600 text-white"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    At cursor
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiMode("replace")}
-                    className={`rounded-md px-2 py-0.5 font-medium transition ${
-                      aiMode === "replace"
-                        ? "bg-emerald-600 text-white"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    Replace
-                  </button>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setAgentLiveType(true)}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        agentLiveType
+                          ? "bg-emerald-600 text-white"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Live 200
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAgentLiveType(false)}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        !agentLiveType
+                          ? "bg-emerald-600 text-white"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Instant
+                    </button>
+                  </div>
+                  {(snapshot?.editor.agent?.messages?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => sendCommand({ type: "editor_agent_clear" })}
+                      title="Clear chat history"
+                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-zinc-400 hover:text-zinc-200"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {/* Chat Thread */}
+              {(snapshot?.editor.agent?.messages?.length ?? 0) > 0 && (
+                <div className="max-h-60 space-y-2 overflow-y-auto pr-0.5">
+                  {snapshot?.editor.agent?.messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col gap-1 ${
+                        msg.role === "user" ? "items-end" : "items-start"
+                      }`}
+                    >
+                      {msg.role === "user" ? (
+                        <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-emerald-900/70 px-3 py-1.5 text-xs text-emerald-50">
+                          {msg.text}
+                        </div>
+                      ) : (
+                        <div className="w-full space-y-1.5 rounded-2xl rounded-bl-sm border border-zinc-800/90 bg-zinc-900/80 px-2.5 py-2 text-xs text-zinc-200">
+                          {msg.steps && msg.steps.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {msg.steps.map((step) => (
+                                <span
+                                  key={step.id}
+                                  title={step.detail || step.label}
+                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                                    step.status === "running"
+                                      ? "bg-emerald-950/90 text-emerald-300"
+                                      : step.status === "error"
+                                        ? "bg-red-950/80 text-red-300"
+                                        : "bg-zinc-800/90 text-zinc-300"
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      step.status === "running"
+                                        ? "animate-pulse bg-emerald-400"
+                                        : step.status === "error"
+                                          ? "bg-red-400"
+                                          : "bg-emerald-500"
+                                    }`}
+                                  />
+                                  <span className="max-w-[14rem] truncate">
+                                    {step.label}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {msg.text && (
+                            <p className="leading-relaxed whitespace-pre-wrap text-zinc-200">
+                              {msg.text}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <div ref={agentChatEndRef} />
+                </div>
+              )}
+
+              {/* Active Agent Status & Playback Controls */}
+              {snapshot?.editor.agent &&
+                snapshot.editor.agent.status !== "idle" &&
+                snapshot.editor.agent.status !== "error" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          snapshot.editor.agent.status === "paused"
+                            ? "bg-amber-400"
+                            : "animate-pulse bg-emerald-400"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {snapshot.editor.agent.status === "paused"
+                          ? "Paused"
+                          : snapshot.editor.agent.activeStep || "Working..."}
+                      </span>
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {snapshot.editor.agent.status === "typing" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendCommand({ type: "editor_ai_pause" })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
+                        >
+                          <Pause className="h-3 w-3" />
+                          Pause
+                        </button>
+                      )}
+                      {snapshot.editor.agent.status === "paused" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendCommand({ type: "editor_ai_resume" })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-emerald-950/70 px-2 py-1 text-[11px] font-medium text-emerald-200 active:scale-95"
+                        >
+                          <Play className="h-3 w-3" />
+                          Resume
+                        </button>
+                      )}
+                      {(snapshot.editor.agent.status === "typing" ||
+                        snapshot.editor.agent.status === "paused") && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendCommand({ type: "editor_ai_finish" })
+                          }
+                          title="Finish typing current edit immediately"
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
+                        >
+                          <FastForward className="h-3 w-3" />
+                          Finish
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand({ type: "editor_agent_stop" })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-900/70 bg-red-950/60 px-2 py-1 text-[11px] font-medium text-red-200 active:scale-95"
+                      >
+                        <Square className="h-3 w-3" />
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {snapshot?.editor.agent?.status === "error" &&
+                snapshot.editor.agent.error && (
+                  <p className="rounded-lg border border-red-900/60 bg-red-950/50 px-2.5 py-1.5 text-[11px] text-red-200">
+                    {snapshot.editor.agent.error}
+                  </p>
+                )}
 
               <form
                 onSubmit={(e: FormEvent) => {
@@ -932,12 +1091,19 @@ export function RemoteControlPage() {
                   const trimmed = aiPrompt.trim();
                   if (!trimmed || !snapshot?.editor.active) return;
                   sendCommand({
-                    type: "editor_ai_prompt",
-                    prompt: trimmed,
-                    mode: aiMode,
-                    wpm: 120,
+                    type: "editor_agent_chat",
+                    message: trimmed,
+                    liveType: agentLiveType,
+                    wpm: 200,
                   });
                   setAiPrompt("");
+                  window.setTimeout(
+                    () =>
+                      agentChatEndRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                      }),
+                    120
+                  );
                 }}
                 className="flex items-center gap-1.5"
               >
@@ -945,90 +1111,19 @@ export function RemoteControlPage() {
                   type="text"
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
-                  disabled={!snapshot?.editor.active || !snapshot?.editor.activeFile}
-                  placeholder={
-                    snapshot?.editor.activeFile
-                      ? `Prompt for ${snapshot.editor.activeFile}...`
-                      : "Open a file in the editor first..."
-                  }
+                  disabled={!snapshot?.editor.active}
+                  placeholder="Chat to edit files, add modules, or run commands..."
                   className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                 />
                 <button
                   type="submit"
-                  disabled={
-                    !aiPrompt.trim() ||
-                    !snapshot?.editor.active ||
-                    !snapshot?.editor.activeFile
-                  }
-                  aria-label="Send AI prompt"
+                  disabled={!aiPrompt.trim() || !snapshot?.editor.active}
+                  aria-label="Send message to AI agent"
                   className="inline-flex shrink-0 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 active:scale-95 disabled:opacity-40"
                 >
                   <Send className="h-3.5 w-3.5" />
                 </button>
               </form>
-
-              {(snapshot?.editor.ai?.status === "streaming" ||
-                snapshot?.editor.ai?.status === "paused") && (
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        snapshot.editor.ai.status === "streaming"
-                          ? "animate-pulse bg-emerald-400"
-                          : "bg-amber-400"
-                      }`}
-                    />
-                    {snapshot.editor.ai.status === "streaming"
-                      ? `Typing at ${snapshot.editor.ai.wpm} WPM...`
-                      : "Paused"}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {snapshot.editor.ai.status === "streaming" ? (
-                      <button
-                        type="button"
-                        onClick={() => sendCommand({ type: "editor_ai_pause" })}
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
-                      >
-                        <Pause className="h-3 w-3" />
-                        Pause
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => sendCommand({ type: "editor_ai_resume" })}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-emerald-950/70 px-2 py-1 text-[11px] font-medium text-emerald-200 active:scale-95"
-                      >
-                        <Play className="h-3 w-3" />
-                        Resume
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => sendCommand({ type: "editor_ai_finish" })}
-                      title="Flush remaining text immediately"
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
-                    >
-                      <FastForward className="h-3 w-3" />
-                      Finish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => sendCommand({ type: "editor_ai_stop" })}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-900/70 bg-red-950/60 px-2 py-1 text-[11px] font-medium text-red-200 active:scale-95"
-                    >
-                      <Square className="h-3 w-3" />
-                      Stop
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {snapshot?.editor.ai?.status === "error" &&
-                snapshot.editor.ai.error && (
-                  <p className="rounded-lg border border-red-900/60 bg-red-950/50 px-2.5 py-1.5 text-[11px] text-red-200">
-                    {snapshot.editor.ai.error}
-                  </p>
-                )}
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -1058,6 +1153,37 @@ export function RemoteControlPage() {
               </button>
             </div>
 
+            {/* Custom Terminal Command Input */}
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                const cmd = remoteCommandInput.trim();
+                if (!cmd || !snapshot?.editor.active) return;
+                sendCommand({ type: "editor_run_command", command: cmd });
+                setRemoteCommandInput("");
+              }}
+              className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-2.5 py-1.5"
+            >
+              <span className="font-mono text-xs font-semibold text-emerald-400">
+                $
+              </span>
+              <input
+                type="text"
+                value={remoteCommandInput}
+                onChange={(e) => setRemoteCommandInput(e.target.value)}
+                disabled={!snapshot?.editor.active}
+                placeholder="Run terminal command (e.g. npm install express)..."
+                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={!remoteCommandInput.trim() || !snapshot?.editor.active}
+                className="shrink-0 rounded-lg bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-zinc-100 transition hover:bg-emerald-700 active:scale-95 disabled:opacity-40"
+              >
+                Run
+              </button>
+            </form>
+
             <div className="grid grid-cols-4 gap-1.5">
               {(["console", "preview", "api", "instructions"] as const).map(
                 (tab) => (
@@ -1079,12 +1205,103 @@ export function RemoteControlPage() {
               )}
             </div>
 
-            {snapshot?.editor.files && snapshot.editor.files.length > 0 && (
-              <div className="space-y-1.5">
+            {/* Files + New File / New Folder Controls */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
                   <Terminal className="h-3.5 w-3.5" />
-                  Switch Open File
+                  <span>Files</span>
                 </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!snapshot?.editor.active}
+                    onClick={() => {
+                      setCreatingKind((prev) =>
+                        prev === "file" ? null : "file"
+                      );
+                      setNewPathInput("");
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
+                      creatingKind === "file"
+                        ? "border-emerald-600 bg-emerald-950/70 text-emerald-200"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700"
+                    }`}
+                  >
+                    <FilePlus className="h-3 w-3 text-emerald-400" />
+                    File
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!snapshot?.editor.active}
+                    onClick={() => {
+                      setCreatingKind((prev) =>
+                        prev === "folder" ? null : "folder"
+                      );
+                      setNewPathInput("");
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
+                      creatingKind === "folder"
+                        ? "border-amber-600 bg-amber-950/70 text-amber-200"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700"
+                    }`}
+                  >
+                    <FolderPlus className="h-3 w-3 text-amber-400" />
+                    Folder
+                  </button>
+                </div>
+              </div>
+
+              {creatingKind && (
+                <form
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    const trimmed = newPathInput.trim();
+                    if (!trimmed || !snapshot?.editor.active) return;
+                    sendCommand(
+                      creatingKind === "file"
+                        ? { type: "editor_create_file", path: trimmed }
+                        : { type: "editor_create_folder", path: trimmed }
+                    );
+                    setNewPathInput("");
+                    setCreatingKind(null);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newPathInput}
+                    onChange={(e) => setNewPathInput(e.target.value)}
+                    placeholder={
+                      creatingKind === "file"
+                        ? "e.g. src/utils.js"
+                        : "e.g. src/routes"
+                    }
+                    className="min-w-0 flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newPathInput.trim()}
+                    className="shrink-0 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingKind(null);
+                      setNewPathInput("");
+                    }}
+                    aria-label="Cancel"
+                    className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:text-zinc-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              )}
+
+              {snapshot?.editor.files && snapshot.editor.files.length > 0 && (
                 <div className="max-h-44 space-y-1 overflow-y-auto">
                   {snapshot.editor.files.map((filePath) => (
                     <button
@@ -1104,8 +1321,8 @@ export function RemoteControlPage() {
                     </button>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 

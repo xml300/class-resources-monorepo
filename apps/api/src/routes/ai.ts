@@ -1,13 +1,17 @@
 import { Router } from "express";
-import { aiStreamRequestSchema } from "@repo/shared";
+import { aiAgentTurnRequestSchema, aiStreamRequestSchema } from "@repo/shared";
 import { createRateLimiter } from "../middleware/rateLimit.js";
-import { GeminiConfigError, streamStyledCode } from "../services/gemini.js";
+import {
+  GeminiConfigError,
+  runAgentTurn,
+  streamStyledCode,
+} from "../services/gemini.js";
 
 export const aiRouter = Router();
 
 const aiStreamLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 30,
+  max: 60,
   keyPrefix: "ai-stream",
   message: "Too many AI requests. Please wait a moment and try again.",
 });
@@ -65,5 +69,41 @@ aiRouter.post("/stream", aiStreamLimiter, async (req, res) => {
     if (!res.writableEnded) {
       res.end();
     }
+  }
+});
+
+aiRouter.post("/agent", aiStreamLimiter, async (req, res) => {
+  const parsed = aiAgentTurnRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "Invalid AI agent request",
+      details: parsed.error.flatten().fieldErrors,
+    });
+    return;
+  }
+
+  const abortController = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  };
+  res.on("close", onClose);
+
+  try {
+    const result = await runAgentTurn(parsed.data, abortController.signal);
+    if (!res.writableEnded) {
+      res.json(result);
+    }
+  } catch (err) {
+    if (!abortController.signal.aborted && !res.writableEnded) {
+      console.error("[ai/agent] error:", err);
+      const status = err instanceof GeminiConfigError ? 503 : 500;
+      const message =
+        err instanceof Error ? err.message : "Failed to run AI agent turn";
+      res.status(status).json({ error: message });
+    }
+  } finally {
+    res.off("close", onClose);
   }
 });

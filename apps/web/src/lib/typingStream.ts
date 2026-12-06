@@ -1,6 +1,7 @@
 import type { AiStreamRequestInput } from "@repo/shared";
 
-export const DEFAULT_TYPING_WPM = 120;
+export const DEFAULT_TYPING_WPM = 200;
+const BASELINE_TYPING_WPM = 120;
 
 /**
  * Take the next unit to insert:
@@ -33,9 +34,8 @@ export function takeNextTypingChunk(queue: string): {
 
 /**
  * Compute delay in milliseconds after emitting a typing chunk.
- * - Regular keystrokes: crisp 40-50ms (scaled if wpm != 120).
- * - Line breaks (with instant indentation): natural human pause between lines
- *   (~180-290ms, slightly longer after closing braces or blank lines).
+ * - Baseline 120 WPM: ~45ms keystrokes, 220/310ms line pauses.
+ * - Default 200 WPM: ~27ms keystrokes (24-30ms jittered), 132/186ms line pauses.
  */
 export function computeCharDelayMs(
   chunk: string,
@@ -44,7 +44,7 @@ export function computeCharDelayMs(
   prevChar = ""
 ): number {
   const safeWpm = Math.max(30, Math.min(400, wpm));
-  const speedScale = DEFAULT_TYPING_WPM / safeWpm;
+  const speedScale = BASELINE_TYPING_WPM / safeWpm;
 
   if (chunk.startsWith("\n")) {
     const isBlockEnd = prevChar === "}" || prevChar === "\n";
@@ -53,9 +53,9 @@ export function computeCharDelayMs(
     return Math.max(60, Math.round(basePause * speedScale * variance));
   }
 
-  // Snappy 40-50ms keystrokes at default 120 WPM
+  // Scaled from 45ms baseline at 120 WPM (~24-30ms at default 200 WPM)
   const baseKeyMs = 45;
-  const variance = jitter ? 0.89 + Math.random() * 0.22 : 1; // ~40-50ms
+  const variance = jitter ? 0.89 + Math.random() * 0.22 : 1;
   return Math.max(15, Math.round(baseKeyMs * speedScale * variance));
 }
 

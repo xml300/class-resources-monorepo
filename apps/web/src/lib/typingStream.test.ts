@@ -19,19 +19,21 @@ test("takeNextTypingChunk emits newline plus leading indentation instantly", () 
   assert.equal(step2.isLineBreak, false);
 });
 
-test("computeCharDelayMs uses 40-50ms keystrokes and human pauses between lines", () => {
-  assert.equal(DEFAULT_TYPING_WPM, 120);
-  const keystroke = computeCharDelayMs("a", 120, false);
-  const linePause = computeCharDelayMs("\n    ", 120, false, ";");
-  const blockPause = computeCharDelayMs("\n", 120, false, "}");
+test("computeCharDelayMs uses 24-30ms keystrokes at default 200 WPM and scales cleanly", () => {
+  assert.equal(DEFAULT_TYPING_WPM, 200);
+  const keystroke200 = computeCharDelayMs("a", 200, false);
+  const linePause200 = computeCharDelayMs("\n    ", 200, false, ";");
+  const blockPause200 = computeCharDelayMs("\n", 200, false, "}");
 
-  assert.equal(keystroke, 45);
-  assert.equal(linePause, 220);
-  assert.equal(blockPause, 310);
+  assert.equal(keystroke200, 27);
+  assert.equal(linePause200, 132);
+  assert.equal(blockPause200, 186);
+
+  assert.equal(computeCharDelayMs("a", 120, false), 45);
 
   for (let i = 0; i < 30; i++) {
-    const jittered = computeCharDelayMs("x", 120, true);
-    assert.ok(jittered >= 40 && jittered <= 50, `Expected 40-50ms, got ${jittered}`);
+    const jittered = computeCharDelayMs("x", 200, true);
+    assert.ok(jittered >= 24 && jittered <= 30, `Expected 24-30ms, got ${jittered}`);
   }
 });
 

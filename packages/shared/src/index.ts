@@ -975,6 +975,30 @@ export const remoteCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("editor_ai_finish"),
   }),
   z.object({
+    type: z.literal("editor_create_file"),
+    path: z.string().trim().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal("editor_create_folder"),
+    path: z.string().trim().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal("editor_run_command"),
+    command: z.string().trim().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal("editor_agent_chat"),
+    message: z.string().trim().min(1).max(4000),
+    liveType: z.boolean().optional(),
+    wpm: z.number().int().min(30).max(400).optional(),
+  }),
+  z.object({
+    type: z.literal("editor_agent_clear"),
+  }),
+  z.object({
+    type: z.literal("editor_agent_stop"),
+  }),
+  z.object({
     type: z.literal("request_state"),
   }),
 ]);
@@ -992,6 +1016,39 @@ export const aiStreamRequestSchema = z.object({
 
 export type AiStreamRequestInput = z.infer<typeof aiStreamRequestSchema>;
 
+export const aiAgentTurnRequestSchema = z.object({
+  contents: z
+    .array(
+      z.object({
+        role: z.enum(["user", "model"]),
+        parts: z.array(z.record(z.unknown())).min(1).max(50),
+      })
+    )
+    .min(1)
+    .max(80),
+  workspaceFiles: z.array(z.string().max(500)).max(250).default([]),
+  workspaceFolders: z.array(z.string().max(500)).max(250).default([]),
+  activeFile: z.string().max(500).nullable().optional(),
+  projectTitle: z.string().max(200).nullable().optional(),
+});
+
+export type AiAgentTurnRequestInput = z.infer<typeof aiAgentTurnRequestSchema>;
+
+export interface AiAgentToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface AiAgentTurnResponse {
+  text: string;
+  toolCalls: AiAgentToolCall[];
+  modelContent: {
+    role: "model";
+    parts: Array<Record<string, unknown>>;
+  };
+}
+
 export interface RemoteSlideState {
   active: boolean;
   presentationId: string | null;
@@ -1008,6 +1065,31 @@ export interface RemoteEditorAiState {
   error: string | null;
 }
 
+export interface RemoteAgentToolStep {
+  id: string;
+  tool: string;
+  label: string;
+  status: "running" | "done" | "error";
+  detail?: string;
+}
+
+export interface RemoteAgentMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  steps?: RemoteAgentToolStep[];
+  timestamp: number;
+}
+
+export interface RemoteEditorAgentState {
+  status: "idle" | "thinking" | "executing" | "typing" | "paused" | "error";
+  liveType: boolean;
+  wpm: number;
+  activeStep: string | null;
+  error: string | null;
+  messages: RemoteAgentMessage[];
+}
+
 export interface RemoteEditorState {
   active: boolean;
   projectId: string | null;
@@ -1018,6 +1100,7 @@ export interface RemoteEditorState {
   phase: string;
   rightTab: string;
   ai?: RemoteEditorAiState;
+  agent?: RemoteEditorAgentState;
 }
 
 export interface RemoteStateSnapshot {

@@ -56,11 +56,22 @@ import {
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
 import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { triggerZipDownload } from "../lib/zipDownload";
+import type {
+  RemoteAgentMessage,
+  RemoteEditorAgentState,
+} from "@repo/shared";
 import {
   DEFAULT_TYPING_WPM,
   startAiTypingStream,
   type TypingStreamController,
 } from "../lib/typingStream";
+import {
+  runAgentConversationTurn,
+  typeTextAtSpeed,
+  type AgentContentTurn,
+  type AgentToolHandlers,
+  type AgentTypingControls,
+} from "../lib/agentHarness";
 import { useWebRtcHost } from "../context/WebRtcHostContext";
 
 export interface WorkspaceFile {
@@ -682,48 +693,70 @@ export function ProjectWorkspace({
     [workspace.activeFile]
   );
 
-  const handleCreateItem = (e: FormEvent) => {
-    e.preventDefault();
-    const clean = normalizePath(newItemPath);
-    if (!clean || !creatingKind) return;
+  const createFolderPath = useCallback((rawPath: string) => {
+    const clean = normalizePath(rawPath);
+    if (!clean) return;
+    setWorkspace((prev) => ({
+      ...prev,
+      folders: prev.folders.includes(clean)
+        ? prev.folders
+        : [...prev.folders, clean],
+    }));
+    setExpandedFolders((prev) => ({ ...prev, [clean]: true }));
+  }, []);
 
-    if (creatingKind === "folder") {
-      setWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.includes(clean)
-          ? prev.folders
-          : [...prev.folders, clean],
-      }));
-      setExpandedFolders((prev) => ({ ...prev, [clean]: true }));
-    } else {
-      const exists = workspace.files.some((f) => f.path === clean);
+  const createFilePath = useCallback((rawPath: string) => {
+    const clean = normalizePath(rawPath);
+    if (!clean) return;
+
+    let createdNew = false;
+    setWorkspace((prev) => {
+      const exists = prev.files.some((f) => f.path === clean);
       if (exists) {
-        openFile(clean);
-      } else {
-        const newFile: WorkspaceFile = { path: clean, content: "" };
-        setWorkspace((prev) => ({
+        return {
           ...prev,
-          files: [...prev.files, newFile],
           openTabs: prev.openTabs.includes(clean)
             ? prev.openTabs
             : [...prev.openTabs, clean],
           activeFile: clean,
-        }));
-        void updateMountedProjectFile(clean, "");
-        // Expand parent folders
-        const parts = clean.split("/");
-        if (parts.length > 1) {
-          const toExpand: Record<string, boolean> = {};
-          let acc = "";
-          for (let i = 0; i < parts.length - 1; i++) {
-            acc = acc ? `${acc}/${parts[i]}` : parts[i];
-            toExpand[acc] = true;
-          }
-          setExpandedFolders((prev) => ({ ...prev, ...toExpand }));
-        }
+        };
       }
+      createdNew = true;
+      return {
+        ...prev,
+        files: [...prev.files, { path: clean, content: "" }],
+        openTabs: prev.openTabs.includes(clean)
+          ? prev.openTabs
+          : [...prev.openTabs, clean],
+        activeFile: clean,
+      };
+    });
+
+    if (createdNew) {
+      void updateMountedProjectFile(clean, "");
     }
 
+    // Expand parent folders
+    const parts = clean.split("/");
+    if (parts.length > 1) {
+      const toExpand: Record<string, boolean> = {};
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        toExpand[acc] = true;
+      }
+      setExpandedFolders((prev) => ({ ...prev, ...toExpand }));
+    }
+  }, []);
+
+  const handleCreateItem = (e: FormEvent) => {
+    e.preventDefault();
+    if (!creatingKind) return;
+    if (creatingKind === "folder") {
+      createFolderPath(newItemPath);
+    } else {
+      createFilePath(newItemPath);
+    }
     setNewItemPath("");
     setCreatingKind(null);
   };
@@ -978,6 +1011,42 @@ export function ProjectWorkspace({
     [workspace.files]
   );
 
+  const [agentState, setAgentState] = useState<RemoteEditorAgentState>({
+    status: "idle",
+    liveType: true,
+    wpm: DEFAULT_TYPING_WPM,
+    activeStep: null,
+    error: null,
+    messages: [],
+  });
+  const agentHistoryRef = useRef<AgentContentTurn[]>([]);
+  const agentAbortRef = useRef<AbortController | null>(null);
+  const agentControlsRef = useRef<AgentTypingControls>({
+    paused: false,
+    finishRequested: false,
+    onResumeWaiters: [],
+  });
+
+  // Reset agent conversation when switching projects
+  useEffect(() => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    agentHistoryRef.current = [];
+    agentControlsRef.current = {
+      paused: false,
+      finishRequested: false,
+      onResumeWaiters: [],
+    };
+    setAgentState({
+      status: "idle",
+      liveType: true,
+      wpm: DEFAULT_TYPING_WPM,
+      activeStep: null,
+      error: null,
+      messages: [],
+    });
+  }, [project.id]);
+
   // Register live editor controller with WebRTC Remote Host
   const editorRemoteStateRef = useRef({
     projectId: project.id,
@@ -988,6 +1057,7 @@ export function ProjectWorkspace({
     phase,
     outputTab,
     ai: aiState,
+    agent: agentState,
   });
   editorRemoteStateRef.current = {
     projectId: project.id,
@@ -998,7 +1068,429 @@ export function ProjectWorkspace({
     phase,
     outputTab,
     ai: aiState,
+    agent: agentState,
   };
+
+  const runningCommandRef = useRef(runningCommand);
+  runningCommandRef.current = runningCommand;
+
+  const executeCustomCommand = useCallback(
+    async (rawCmd: string): Promise<{ exitCode: number; output: string }> => {
+      const cmd = rawCmd.trim();
+      if (!cmd) return { exitCode: 1, output: "Empty command" };
+      if (!wcSupport.supported) {
+        return { exitCode: 1, output: "WebContainer is not supported in this browser." };
+      }
+      if (runningCommandRef.current) {
+        return { exitCode: 1, output: "Another command is already running." };
+      }
+
+      runningCommandRef.current = true;
+      setRunningCommand(true);
+      setOutputTab("console");
+      let captured = "";
+      try {
+        const { exitCode, updatedPackageJson } =
+          await runCommandInProjectWebContainer(
+            workspaceRef.current.files,
+            cmd,
+            (chunk) => {
+              captured += chunk;
+              appendConsoleOutput(chunk);
+            }
+          );
+        if (updatedPackageJson) {
+          setWorkspace((prev) => {
+            const hasPkg = prev.files.some((f) => f.path === "package.json");
+            return {
+              ...prev,
+              files: hasPkg
+                ? prev.files.map((f) =>
+                    f.path === "package.json"
+                      ? { ...f, content: updatedPackageJson }
+                      : f
+                  )
+                : [
+                    ...prev.files,
+                    { path: "package.json", content: updatedPackageJson },
+                  ],
+            };
+          });
+        }
+        appendConsoleOutput(`[Exit code ${exitCode}]\n`);
+        return { exitCode, output: captured };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Command failed";
+        appendConsoleOutput(`Error: ${msg}\n`);
+        return { exitCode: 1, output: `${captured}\nError: ${msg}` };
+      } finally {
+        runningCommandRef.current = false;
+        setRunningCommand(false);
+      }
+    },
+    [wcSupport.supported, appendConsoleOutput]
+  );
+
+  const waitTwoFrames = () =>
+    new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    );
+
+  const setFileContentDirect = useCallback((cleanPath: string, content: string) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((f) =>
+        f.path === cleanPath ? { ...f, content } : f
+      ),
+    }));
+  }, []);
+
+  const handleAgentStop = useCallback(() => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    agentControlsRef.current.paused = false;
+    agentControlsRef.current.finishRequested = false;
+    for (const wake of agentControlsRef.current.onResumeWaiters.splice(0)) {
+      wake();
+    }
+    setAgentState((prev) => ({
+      ...prev,
+      status: "idle",
+      activeStep: null,
+    }));
+  }, []);
+
+  const handleAgentClear = useCallback(() => {
+    handleAgentStop();
+    agentHistoryRef.current = [];
+    setAgentState((prev) => ({
+      ...prev,
+      status: "idle",
+      activeStep: null,
+      error: null,
+      messages: [],
+    }));
+  }, [handleAgentStop]);
+
+  const handleAgentChat = useCallback(
+    async (
+      message: string,
+      liveType = true,
+      wpm = DEFAULT_TYPING_WPM
+    ) => {
+      const trimmed = message.trim();
+      if (!trimmed) return;
+
+      // Abort any previous agent run or single-shot AI stream
+      aiStreamRef.current?.stop();
+      aiStreamRef.current = null;
+      agentAbortRef.current?.abort();
+
+      const abortController = new AbortController();
+      agentAbortRef.current = abortController;
+      agentControlsRef.current = {
+        paused: false,
+        finishRequested: false,
+        onResumeWaiters: [],
+      };
+
+      const userMsg: RemoteAgentMessage = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        text: trimmed,
+        timestamp: Date.now(),
+      };
+      const assistantMsgId = `a-${Date.now() + 1}`;
+      const assistantPlaceholder: RemoteAgentMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        text: "",
+        steps: [],
+        timestamp: Date.now(),
+      };
+
+      setAgentState((prev) => ({
+        ...prev,
+        status: "thinking",
+        liveType,
+        wpm,
+        activeStep: "Thinking...",
+        error: null,
+        messages: [...prev.messages.slice(-24), userMsg, assistantPlaceholder],
+      }));
+
+      const handlers: AgentToolHandlers = {
+        getWorkspaceSnapshot: () => ({
+          projectTitle: project.title,
+          activeFile: workspaceRef.current.activeFile,
+          files: workspaceRef.current.files.map((f) => f.path),
+          folders: workspaceRef.current.folders,
+        }),
+        readFile: (rawPath) => {
+          const clean = normalizePath(rawPath);
+          const found = workspaceRef.current.files.find(
+            (f) => f.path === clean
+          );
+          return found ? found.content : null;
+        },
+        createFolder: (rawPath) => {
+          createFolderPath(rawPath);
+        },
+        createFile: async (
+          rawPath,
+          content,
+          useLiveType,
+          targetWpm,
+          controls,
+          signal
+        ) => {
+          const clean = normalizePath(rawPath);
+          if (!clean) return { ok: false, path: rawPath };
+          createFilePath(clean);
+          setFileContentDirect(clean, "");
+          await waitTwoFrames();
+
+          if (useLiveType && content.length > 0 && !signal.aborted) {
+            const editor = editorRef.current;
+            if (editor) {
+              editor.replaceAll("");
+              editor.focus();
+              let pos = 0;
+              await typeTextAtSpeed({
+                text: content,
+                wpm: targetWpm,
+                controls,
+                signal,
+                onProgress: (_typed, chunk) => {
+                  const h = editorRef.current;
+                  if (h) {
+                    pos = h.insertAt(pos, chunk);
+                  }
+                },
+              });
+              const finalVal = editorRef.current?.getValue() ?? content;
+              setFileContentDirect(clean, finalVal);
+              void updateMountedProjectFile(clean, finalVal);
+              return { ok: true, path: clean };
+            }
+          }
+
+          setFileContentDirect(clean, content);
+          void updateMountedProjectFile(clean, content);
+          return { ok: true, path: clean };
+        },
+        editFile: async (
+          rawPath,
+          search,
+          replace,
+          useLiveType,
+          targetWpm,
+          controls,
+          signal
+        ) => {
+          const clean = normalizePath(rawPath);
+          const existing = workspaceRef.current.files.find(
+            (f) => f.path === clean
+          );
+          if (!existing) {
+            return {
+              ok: false,
+              error: `File not found: ${clean}. Use create_file for new files.`,
+            };
+          }
+
+          openFile(clean);
+          await waitTwoFrames();
+
+          const currentContent = existing.content;
+          let before = "";
+          let after = "";
+          let mode = "replace_all";
+
+          if (search && search.length > 0) {
+            const idx = currentContent.indexOf(search);
+            if (idx === -1) {
+              return {
+                ok: false,
+                error: `Exact search block not found in ${clean}. Call read_file and retry with verbatim text.`,
+              };
+            }
+            before = currentContent.slice(0, idx);
+            after = currentContent.slice(idx + search.length);
+            mode = "targeted";
+          }
+
+          if (useLiveType && !signal.aborted) {
+            const editor = editorRef.current;
+            if (editor) {
+              const base = `${before}${after}`;
+              editor.replaceAll(base);
+              editor.focus();
+              let pos = before.length;
+              await typeTextAtSpeed({
+                text: replace,
+                wpm: targetWpm,
+                controls,
+                signal,
+                onProgress: (_typed, chunk) => {
+                  const h = editorRef.current;
+                  if (h) {
+                    pos = h.insertAt(pos, chunk);
+                  }
+                },
+              });
+              const finalVal =
+                editorRef.current?.getValue() ?? `${before}${replace}${after}`;
+              setFileContentDirect(clean, finalVal);
+              void updateMountedProjectFile(clean, finalVal);
+              return { ok: true, mode };
+            }
+          }
+
+          const updated = `${before}${replace}${after}`;
+          setFileContentDirect(clean, updated);
+          void updateMountedProjectFile(clean, updated);
+          return { ok: true, mode };
+        },
+        deletePath: (rawPath) => {
+          const clean = normalizePath(rawPath);
+          if (!clean) return { ok: false, error: "Empty path" };
+          const isFile = workspaceRef.current.files.some(
+            (f) => f.path === clean
+          );
+          const isFolder =
+            workspaceRef.current.folders.includes(clean) ||
+            workspaceRef.current.files.some((f) =>
+              f.path.startsWith(`${clean}/`)
+            );
+          if (isFile) {
+            handleDeleteFile(clean);
+            return { ok: true };
+          }
+          if (isFolder) {
+            handleDeleteFolder(clean);
+            return { ok: true };
+          }
+          return { ok: false, error: `Path not found: ${clean}` };
+        },
+        runCommand: async (command) => {
+          return await executeCustomCommand(command);
+        },
+        openFile: (rawPath) => {
+          const clean = normalizePath(rawPath);
+          const exists = workspaceRef.current.files.some(
+            (f) => f.path === clean
+          );
+          if (!exists) return { ok: false, error: `File not found: ${clean}` };
+          openFile(clean);
+          return { ok: true };
+        },
+        setTab: (tab) => {
+          setOutputTab(tab);
+        },
+      };
+
+      try {
+        const result = await runAgentConversationTurn({
+          history: agentHistoryRef.current,
+          userMessage: trimmed,
+          liveType,
+          wpm,
+          handlers,
+          controls: agentControlsRef.current,
+          signal: abortController.signal,
+          onStatus: (status, activeStep) => {
+            setAgentState((prev) => ({
+              ...prev,
+              status: agentControlsRef.current.paused ? "paused" : status,
+              activeStep,
+            }));
+          },
+          onStepsChange: (steps) => {
+            setAgentState((prev) => ({
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === assistantMsgId ? { ...m, steps } : m
+              ),
+            }));
+          },
+        });
+
+        if (!abortController.signal.aborted) {
+          agentHistoryRef.current = result.updatedHistory;
+          setAgentState((prev) => ({
+            ...prev,
+            status: "idle",
+            activeStep: null,
+            error: null,
+            messages: prev.messages.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, text: result.replyText, steps: result.steps }
+                : m
+            ),
+          }));
+        }
+      } catch (err) {
+        if (!abortController.signal.aborted) {
+          const msg =
+            err instanceof Error ? err.message : "Agent request failed";
+          setAgentState((prev) => ({
+            ...prev,
+            status: "error",
+            activeStep: null,
+            error: msg,
+            messages: prev.messages.map((m) =>
+              m.id === assistantMsgId && !m.text
+                ? { ...m, text: `Error: ${msg}` }
+                : m
+            ),
+          }));
+        }
+      } finally {
+        if (agentAbortRef.current === abortController) {
+          agentAbortRef.current = null;
+        }
+      }
+    },
+    [
+      project.title,
+      createFolderPath,
+      createFilePath,
+      setFileContentDirect,
+      openFile,
+      executeCustomCommand,
+    ]
+  );
+
+  const handlePauseAnyAi = useCallback(() => {
+    handleAiPause();
+    if (agentAbortRef.current) {
+      agentControlsRef.current.paused = true;
+      setAgentState((prev) => ({ ...prev, status: "paused" }));
+    }
+  }, [handleAiPause]);
+
+  const handleResumeAnyAi = useCallback(() => {
+    handleAiResume();
+    if (agentAbortRef.current) {
+      agentControlsRef.current.paused = false;
+      for (const wake of agentControlsRef.current.onResumeWaiters.splice(0)) {
+        wake();
+      }
+      setAgentState((prev) => ({ ...prev, status: "typing" }));
+    }
+  }, [handleAiResume]);
+
+  const handleFinishAnyAi = useCallback(() => {
+    handleAiFinish();
+    if (agentAbortRef.current) {
+      agentControlsRef.current.finishRequested = true;
+      agentControlsRef.current.paused = false;
+      for (const wake of agentControlsRef.current.onResumeWaiters.splice(0)) {
+        wake();
+      }
+    }
+  }, [handleAiFinish]);
 
   useEffect(() => {
     registerEditorController({
@@ -1012,10 +1504,14 @@ export function ProjectWorkspace({
         phase: editorRemoteStateRef.current.phase,
         rightTab: editorRemoteStateRef.current.outputTab,
         ai: editorRemoteStateRef.current.ai,
+        agent: editorRemoteStateRef.current.agent,
       }),
       selectProject: onSelectProject,
       openFile: (path) => openFile(path),
+      createFile: createFilePath,
+      createFolder: createFolderPath,
       run: () => void handleRun(),
+      runCommand: (command) => void executeCustomCommand(command),
       stop: () => void handleStop(),
       clearConsole: () => clearConsoleOutput(),
       setTab: (tab) => {
@@ -1027,10 +1523,16 @@ export function ProjectWorkspace({
         }
       },
       aiPrompt: handleAiPrompt,
-      aiPause: handleAiPause,
-      aiResume: handleAiResume,
-      aiStop: handleAiStop,
-      aiFinish: handleAiFinish,
+      aiPause: handlePauseAnyAi,
+      aiResume: handleResumeAnyAi,
+      aiStop: () => {
+        handleAiStop();
+        handleAgentStop();
+      },
+      aiFinish: handleFinishAnyAi,
+      agentChat: (msg, liveType, wpm) => void handleAgentChat(msg, liveType, wpm),
+      agentClear: handleAgentClear,
+      agentStop: handleAgentStop,
     });
     return () => {
       registerEditorController(null);
@@ -1039,14 +1541,20 @@ export function ProjectWorkspace({
     registerEditorController,
     onSelectProject,
     openFile,
+    createFilePath,
+    createFolderPath,
     handleRun,
+    executeCustomCommand,
     handleStop,
     clearConsoleOutput,
     handleAiPrompt,
-    handleAiPause,
-    handleAiResume,
+    handlePauseAnyAi,
+    handleResumeAnyAi,
     handleAiStop,
-    handleAiFinish,
+    handleFinishAnyAi,
+    handleAgentChat,
+    handleAgentClear,
+    handleAgentStop,
   ]);
 
   useEffect(() => {
@@ -1060,6 +1568,7 @@ export function ProjectWorkspace({
     phase,
     outputTab,
     aiState,
+    agentState,
     notifyEditorStateChanged,
   ]);
 
@@ -1067,41 +1576,8 @@ export function ProjectWorkspace({
     e.preventDefault();
     const cmd = commandInput.trim();
     if (!cmd || runningCommand || !wcSupport.supported) return;
-
-    setRunningCommand(true);
-    setOutputTab("console");
     setCommandInput("");
-    try {
-      const { exitCode, updatedPackageJson } =
-        await runCommandInProjectWebContainer(workspace.files, cmd, (chunk) => {
-          appendConsoleOutput(chunk);
-        });
-      if (updatedPackageJson) {
-        setWorkspace((prev) => {
-          const hasPkg = prev.files.some((f) => f.path === "package.json");
-          return {
-            ...prev,
-            files: hasPkg
-              ? prev.files.map((f) =>
-                  f.path === "package.json"
-                    ? { ...f, content: updatedPackageJson }
-                    : f
-                )
-              : [
-                  ...prev.files,
-                  { path: "package.json", content: updatedPackageJson },
-                ],
-          };
-        });
-      }
-      appendConsoleOutput(`[Exit code ${exitCode}]\n`);
-    } catch (err) {
-      appendConsoleOutput(
-        `Error: ${err instanceof Error ? err.message : "Command failed"}\n`
-      );
-    } finally {
-      setRunningCommand(false);
-    }
+    await executeCustomCommand(cmd);
   };
 
   const renderTreeNodes = (nodes: TreeNode[], depth = 0) =>

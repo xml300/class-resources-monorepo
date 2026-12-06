@@ -42,7 +42,10 @@ export interface EditorRemoteController {
   getState: () => RemoteEditorState;
   selectProject?: (projectId: string) => void;
   openFile: (path: string) => void;
+  createFile?: (path: string) => void;
+  createFolder?: (path: string) => void;
   run: () => void;
+  runCommand?: (command: string) => void;
   stop: () => void;
   clearConsole: () => void;
   setTab: (tab: "instructions" | "console" | "preview" | "api") => void;
@@ -51,6 +54,9 @@ export interface EditorRemoteController {
   aiResume?: () => void;
   aiStop?: () => void;
   aiFinish?: () => void;
+  agentChat?: (message: string, liveType?: boolean, wpm?: number) => void;
+  agentClear?: () => void;
+  agentStop?: () => void;
 }
 
 export interface HostLogEntry {
@@ -102,8 +108,16 @@ const DEFAULT_EDITOR_STATE: RemoteEditorState = {
   rightTab: "console",
   ai: {
     status: "idle",
-    wpm: 120,
+    wpm: 200,
     error: null,
+  },
+  agent: {
+    status: "idle",
+    liveType: true,
+    wpm: 200,
+    activeStep: null,
+    error: null,
+    messages: [],
   },
 };
 
@@ -456,6 +470,40 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
         case "editor_ai_finish": {
           editorCtrlRef.current?.aiFinish?.();
           pushLog("Editor → AI finish");
+          break;
+        }
+        case "editor_create_file": {
+          editorCtrlRef.current?.createFile?.(cmd.path);
+          pushLog(`Editor → New file ${cmd.path}`);
+          break;
+        }
+        case "editor_create_folder": {
+          editorCtrlRef.current?.createFolder?.(cmd.path);
+          pushLog(`Editor → New folder ${cmd.path}`);
+          break;
+        }
+        case "editor_run_command": {
+          editorCtrlRef.current?.runCommand?.(cmd.command);
+          pushLog(`Editor → $ ${cmd.command}`);
+          break;
+        }
+        case "editor_agent_chat": {
+          editorCtrlRef.current?.agentChat?.(
+            cmd.message,
+            cmd.liveType ?? true,
+            cmd.wpm ?? 200
+          );
+          pushLog("Editor → AI agent");
+          break;
+        }
+        case "editor_agent_clear": {
+          editorCtrlRef.current?.agentClear?.();
+          pushLog("Editor → Clear agent chat");
+          break;
+        }
+        case "editor_agent_stop": {
+          editorCtrlRef.current?.agentStop?.();
+          pushLog("Editor → Stop agent");
           break;
         }
         case "request_state": {
