@@ -17,11 +17,13 @@ import {
   Code2,
   Eye,
   EyeOff,
+  FastForward,
   FileCode2,
   Home,
   Maximize2,
   Megaphone,
   PanelLeft,
+  Pause,
   Play,
   Presentation,
   Radio,
@@ -29,6 +31,7 @@ import {
   Send,
   SkipBack,
   SkipForward,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -64,6 +67,8 @@ export function RemoteControlPage() {
   const [bannerText, setBannerText] = useState("");
   const [slideUrlInput, setSlideUrlInput] = useState("");
   const [pointerActive, setPointerActive] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiMode, setAiMode] = useState<"insert" | "replace">("insert");
 
   const clientIdRef = useRef(createClientId());
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -887,6 +892,144 @@ export function RemoteControlPage() {
                 ))}
               </select>
             )}
+
+            {/* AI Live Coder Prompt Bar (streams at 120 WPM into Host Editor) */}
+            <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>AI Type (120 WPM)</span>
+                </div>
+                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setAiMode("insert")}
+                    className={`rounded-md px-2 py-0.5 font-medium transition ${
+                      aiMode === "insert"
+                        ? "bg-emerald-600 text-white"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    At cursor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiMode("replace")}
+                    className={`rounded-md px-2 py-0.5 font-medium transition ${
+                      aiMode === "replace"
+                        ? "bg-emerald-600 text-white"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Replace
+                  </button>
+                </div>
+              </div>
+
+              <form
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  const trimmed = aiPrompt.trim();
+                  if (!trimmed || !snapshot?.editor.active) return;
+                  sendCommand({
+                    type: "editor_ai_prompt",
+                    prompt: trimmed,
+                    mode: aiMode,
+                    wpm: 120,
+                  });
+                  setAiPrompt("");
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  disabled={!snapshot?.editor.active || !snapshot?.editor.activeFile}
+                  placeholder={
+                    snapshot?.editor.activeFile
+                      ? `Prompt for ${snapshot.editor.activeFile}...`
+                      : "Open a file in the editor first..."
+                  }
+                  className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    !aiPrompt.trim() ||
+                    !snapshot?.editor.active ||
+                    !snapshot?.editor.activeFile
+                  }
+                  aria-label="Send AI prompt"
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 active:scale-95 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
+
+              {(snapshot?.editor.ai?.status === "streaming" ||
+                snapshot?.editor.ai?.status === "paused") && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        snapshot.editor.ai.status === "streaming"
+                          ? "animate-pulse bg-emerald-400"
+                          : "bg-amber-400"
+                      }`}
+                    />
+                    {snapshot.editor.ai.status === "streaming"
+                      ? `Typing at ${snapshot.editor.ai.wpm} WPM...`
+                      : "Paused"}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {snapshot.editor.ai.status === "streaming" ? (
+                      <button
+                        type="button"
+                        onClick={() => sendCommand({ type: "editor_ai_pause" })}
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
+                      >
+                        <Pause className="h-3 w-3" />
+                        Pause
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => sendCommand({ type: "editor_ai_resume" })}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-emerald-950/70 px-2 py-1 text-[11px] font-medium text-emerald-200 active:scale-95"
+                      >
+                        <Play className="h-3 w-3" />
+                        Resume
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => sendCommand({ type: "editor_ai_finish" })}
+                      title="Flush remaining text immediately"
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 active:scale-95"
+                    >
+                      <FastForward className="h-3 w-3" />
+                      Finish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendCommand({ type: "editor_ai_stop" })}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-900/70 bg-red-950/60 px-2 py-1 text-[11px] font-medium text-red-200 active:scale-95"
+                    >
+                      <Square className="h-3 w-3" />
+                      Stop
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {snapshot?.editor.ai?.status === "error" &&
+                snapshot.editor.ai.error && (
+                  <p className="rounded-lg border border-red-900/60 bg-red-950/50 px-2.5 py-1.5 text-[11px] text-red-200">
+                    {snapshot.editor.ai.error}
+                  </p>
+                )}
+            </div>
 
             <div className="grid grid-cols-3 gap-2">
               <button

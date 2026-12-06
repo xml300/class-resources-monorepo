@@ -16,4 +16,8 @@ export const env = {
   GITHUB_TOKEN: process.env.GITHUB_TOKEN || "",
   GITHUB_DEFAULT_REPO: process.env.GITHUB_DEFAULT_REPO || "",
   GITHUB_DEFAULT_BRANCH: process.env.GITHUB_DEFAULT_BRANCH || "main",
+  GEMINI_API_KEY:
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "",
+  GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+  AI_STYLE_DOC_PATH: process.env.AI_STYLE_DOC_PATH || "",
 };

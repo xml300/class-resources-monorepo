@@ -957,11 +957,40 @@ export const remoteCommandSchema = z.discriminatedUnion("type", [
     tab: z.enum(["instructions", "console", "preview", "api"]),
   }),
   z.object({
+    type: z.literal("editor_ai_prompt"),
+    prompt: z.string().trim().min(1).max(4000),
+    mode: z.enum(["insert", "replace"]).optional(),
+    wpm: z.number().int().min(30).max(400).optional(),
+  }),
+  z.object({
+    type: z.literal("editor_ai_pause"),
+  }),
+  z.object({
+    type: z.literal("editor_ai_resume"),
+  }),
+  z.object({
+    type: z.literal("editor_ai_stop"),
+  }),
+  z.object({
+    type: z.literal("editor_ai_finish"),
+  }),
+  z.object({
     type: z.literal("request_state"),
   }),
 ]);
 
 export type RemoteCommand = z.infer<typeof remoteCommandSchema>;
+
+export const aiStreamRequestSchema = z.object({
+  prompt: z.string().trim().min(1).max(4000),
+  mode: z.enum(["insert", "replace"]).default("insert"),
+  activeFilePath: z.string().max(500).optional(),
+  prefix: z.string().max(50000).default(""),
+  suffix: z.string().max(50000).default(""),
+  workspaceFiles: z.array(z.string().max(500)).max(200).default([]),
+});
+
+export type AiStreamRequestInput = z.infer<typeof aiStreamRequestSchema>;
 
 export interface RemoteSlideState {
   active: boolean;
@@ -973,6 +1002,12 @@ export interface RemoteSlideState {
   mode: "pdf" | "embed";
 }
 
+export interface RemoteEditorAiState {
+  status: "idle" | "streaming" | "paused" | "error";
+  wpm: number;
+  error: string | null;
+}
+
 export interface RemoteEditorState {
   active: boolean;
   projectId: string | null;
@@ -982,6 +1017,7 @@ export interface RemoteEditorState {
   activeFile: string | null;
   phase: string;
   rightTab: string;
+  ai?: RemoteEditorAiState;
 }
 
 export interface RemoteStateSnapshot {

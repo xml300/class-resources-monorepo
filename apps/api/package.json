@@ -16,6 +16,7 @@
     "db:sync": "tsx src/db/seed.ts --sync"
   },
   "dependencies": {
+    "@google/genai": "^3.7.0",
     "@repo/shared": "*",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",

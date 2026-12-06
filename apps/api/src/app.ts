@@ -14,6 +14,7 @@ import { resourcesRouter } from "./routes/resources.js";
 import { adminRouter } from "./routes/admin.js";
 import { webrtcRouter } from "./routes/webrtc.js";
 import { slidesRouter } from "./routes/slides.js";
+import { aiRouter } from "./routes/ai.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDistDir = path.resolve(__dirname, "../../web/dist");
@@ -52,6 +53,7 @@ export function createApp() {
   app.use("/api/admin", adminRouter);
   app.use("/api/webrtc", webrtcRouter);
   app.use("/api/slides", slidesRouter);
+  app.use("/api/ai", aiRouter);
 
   // Serve built Vite frontend from backend when available
   const indexHtmlPath = path.join(webDistDir, "index.html");

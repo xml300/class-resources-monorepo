@@ -1,4 +1,9 @@
-import { useEffect, useRef } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from "react";
 import { basicSetup } from "codemirror";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
@@ -19,6 +24,14 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import type { CodeLanguage } from "@repo/shared";
 
 export type EditorLanguage = CodeLanguage;
+
+export interface CodeMirrorEditorHandle {
+  getCursorOffset: () => number;
+  getValue: () => string;
+  insertAt: (pos: number, text: string) => number;
+  replaceAll: (text: string) => number;
+  focus: () => void;
+}
 
 interface CodeMirrorEditorProps {
   value: string;
@@ -202,17 +215,23 @@ const readOnlyTheme = EditorView.theme({
   },
 });
 
-export function CodeMirrorEditor({
-  value,
-  onChange,
-  language = "javascript",
-  readOnly = false,
-  wrapLines = false,
-  showLineNumbers = true,
-  autoHeight = false,
-  onRun,
-  className = "",
-}: CodeMirrorEditorProps) {
+export const CodeMirrorEditor = forwardRef<
+  CodeMirrorEditorHandle,
+  CodeMirrorEditorProps
+>(function CodeMirrorEditor(
+  {
+    value,
+    onChange,
+    language = "javascript",
+    readOnly = false,
+    wrapLines = false,
+    showLineNumbers = true,
+    autoHeight = false,
+    onRun,
+    className = "",
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const langCompartmentRef = useRef(new Compartment());
@@ -221,6 +240,47 @@ export function CodeMirrorEditor({
 
   onChangeRef.current = onChange;
   onRunRef.current = onRun;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getCursorOffset() {
+        const view = viewRef.current;
+        if (!view) return value.length;
+        return view.state.selection.main.head;
+      },
+      getValue() {
+        const view = viewRef.current;
+        return view ? view.state.doc.toString() : value;
+      },
+      insertAt(pos: number, text: string) {
+        const view = viewRef.current;
+        if (!view) return pos;
+        const clamped = Math.max(0, Math.min(pos, view.state.doc.length));
+        const nextPos = clamped + text.length;
+        view.dispatch({
+          changes: { from: clamped, to: clamped, insert: text },
+          selection: { anchor: nextPos },
+          scrollIntoView: true,
+        });
+        return nextPos;
+      },
+      replaceAll(text: string) {
+        const view = viewRef.current;
+        if (!view) return text.length;
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          selection: { anchor: text.length },
+          scrollIntoView: true,
+        });
+        return text.length;
+      },
+      focus() {
+        viewRef.current?.focus();
+      },
+    }),
+    [value]
+  );
 
   useEffect(() => {
     const container = containerRef.current;
@@ -322,4 +382,4 @@ export function CodeMirrorEditor({
       className={`min-w-0 w-full max-w-full overflow-hidden bg-[#111216] ${className}`}
     />
   );
-}
+});

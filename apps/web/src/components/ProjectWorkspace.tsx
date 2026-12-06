@@ -33,8 +33,11 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { inferCodeLanguage } from "@repo/shared";
-import { CodeMirrorEditor } from "./CodeMirrorEditor";
+import { inferCodeLanguage, type RemoteEditorAiState } from "@repo/shared";
+import {
+  CodeMirrorEditor,
+  type CodeMirrorEditorHandle,
+} from "./CodeMirrorEditor";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   ApiPreviewPanel,
@@ -53,6 +56,11 @@ import {
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
 import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { triggerZipDownload } from "../lib/zipDownload";
+import {
+  DEFAULT_TYPING_WPM,
+  startAiTypingStream,
+  type TypingStreamController,
+} from "../lib/typingStream";
 import { useWebRtcHost } from "../context/WebRtcHostContext";
 
 export interface WorkspaceFile {
@@ -486,11 +494,22 @@ export function ProjectWorkspace({
   const [outputTab, setOutputTab] = useState<"console" | "preview" | "api">(
     "console"
   );
+  const [aiState, setAiState] = useState<RemoteEditorAiState>({
+    status: "idle",
+    wpm: DEFAULT_TYPING_WPM,
+    error: null,
+  });
 
   const consoleContainerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
+  const aiStreamRef = useRef<TypingStreamController | null>(null);
+  const aiInsertPosRef = useRef<number>(0);
+  const wcSyncTimerRef = useRef<number | null>(null);
 
   // Reload workspace if project changes
   useEffect(() => {
+    aiStreamRef.current?.stop();
+    aiStreamRef.current = null;
     const next = readStoredWorkspace(project);
     setWorkspace(next);
     setCreatingKind(null);
@@ -506,21 +525,34 @@ export function ProjectWorkspace({
     }
   }, [project.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Stop WebContainer process on unmount
+  // Stop WebContainer process and active AI stream on unmount
   useEffect(() => {
     return () => {
+      aiStreamRef.current?.stop();
+      aiStreamRef.current = null;
+      if (wcSyncTimerRef.current !== null) {
+        window.clearTimeout(wcSyncTimerRef.current);
+        wcSyncTimerRef.current = null;
+      }
       void stopProjectExecution();
     };
   }, []);
 
-  // Persist workspace to localStorage
+  // Persist workspace to localStorage (debounced while AI is actively typing)
   useEffect(() => {
-    try {
-      localStorage.setItem(getStorageKey(project.id), JSON.stringify(workspace));
-    } catch {
-      // ignore storage quota errors
+    const save = () => {
+      try {
+        localStorage.setItem(getStorageKey(project.id), JSON.stringify(workspace));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+    if (aiState.status === "streaming") {
+      const timer = window.setTimeout(save, 400);
+      return () => window.clearTimeout(timer);
     }
-  }, [project.id, workspace]);
+    save();
+  }, [project.id, workspace, aiState.status]);
 
   // Keep selectedRunCmd valid when package.json scripts / files change
   useEffect(() => {
@@ -633,7 +665,17 @@ export function ProjectWorkspace({
           f.path === currentPath ? { ...f, content: nextContent } : f
         ),
       }));
-      void updateMountedProjectFile(currentPath, nextContent);
+      if (aiStreamRef.current) {
+        if (wcSyncTimerRef.current !== null) {
+          window.clearTimeout(wcSyncTimerRef.current);
+        }
+        wcSyncTimerRef.current = window.setTimeout(() => {
+          wcSyncTimerRef.current = null;
+          void updateMountedProjectFile(currentPath, nextContent);
+        }, 400);
+      } else {
+        void updateMountedProjectFile(currentPath, nextContent);
+      }
     },
     [workspace.activeFile]
   );
@@ -830,6 +872,106 @@ export function ProjectWorkspace({
     appendConsoleOutput("\n[Stopped]\n");
   }, [appendConsoleOutput]);
 
+  const handleAiStop = useCallback(() => {
+    aiStreamRef.current?.stop();
+    aiStreamRef.current = null;
+  }, []);
+
+  const handleAiPause = useCallback(() => {
+    aiStreamRef.current?.pause();
+  }, []);
+
+  const handleAiResume = useCallback(() => {
+    aiStreamRef.current?.resume();
+  }, []);
+
+  const handleAiFinish = useCallback(() => {
+    aiStreamRef.current?.finish();
+  }, []);
+
+  const handleAiPrompt = useCallback(
+    (prompt: string, mode: "insert" | "replace" = "insert", wpm = DEFAULT_TYPING_WPM) => {
+      const targetPath = workspace.activeFile;
+      const editor = editorRef.current;
+      if (!targetPath || !editor) {
+        setAiState({
+          status: "error",
+          wpm,
+          error: "No active file open in the editor.",
+        });
+        return;
+      }
+
+      aiStreamRef.current?.stop();
+      aiStreamRef.current = null;
+
+      const currentText = editor.getValue();
+      const cursorOffset = editor.getCursorOffset();
+      const prefix = currentText.slice(0, cursorOffset);
+      const suffix = currentText.slice(cursorOffset);
+
+      if (mode === "replace") {
+        editor.replaceAll("");
+        aiInsertPosRef.current = 0;
+      } else {
+        aiInsertPosRef.current = cursorOffset;
+      }
+
+      editor.focus();
+
+      const controller = startAiTypingStream({
+        request: {
+          prompt,
+          mode,
+          activeFilePath: targetPath,
+          prefix,
+          suffix,
+          workspaceFiles: workspace.files.map((f) => f.path),
+        },
+        wpm,
+        onText: (chunk) => {
+          const handle = editorRef.current;
+          if (!handle) return;
+          aiInsertPosRef.current = handle.insertAt(aiInsertPosRef.current, chunk);
+        },
+        onStatusChange: (status, err) => {
+          setAiState({
+            status,
+            wpm,
+            error: err ?? null,
+          });
+        },
+        onComplete: () => {
+          aiStreamRef.current = null;
+          if (wcSyncTimerRef.current !== null) {
+            window.clearTimeout(wcSyncTimerRef.current);
+            wcSyncTimerRef.current = null;
+          }
+          const latest = editorRef.current?.getValue();
+          if (latest !== undefined) {
+            void updateMountedProjectFile(targetPath, latest);
+          }
+        },
+      });
+
+      aiStreamRef.current = controller;
+    },
+    [workspace.activeFile, workspace.files]
+  );
+
+  // Stop active AI stream if user switches active file
+  useEffect(() => {
+    return () => {
+      aiStreamRef.current?.stop();
+      aiStreamRef.current = null;
+    };
+  }, [workspace.activeFile]);
+
+  const filePathsKey = useMemo(
+    () => workspace.files.map((f) => f.path).join("\n"),
+    [workspace.files]
+  );
+
   // Register live editor controller with WebRTC Remote Host
   const editorRemoteStateRef = useRef({
     projectId: project.id,
@@ -839,6 +981,7 @@ export function ProjectWorkspace({
     activeFile: workspace.activeFile,
     phase,
     outputTab,
+    ai: aiState,
   });
   editorRemoteStateRef.current = {
     projectId: project.id,
@@ -848,6 +991,7 @@ export function ProjectWorkspace({
     activeFile: workspace.activeFile,
     phase,
     outputTab,
+    ai: aiState,
   };
 
   useEffect(() => {
@@ -861,6 +1005,7 @@ export function ProjectWorkspace({
         activeFile: editorRemoteStateRef.current.activeFile,
         phase: editorRemoteStateRef.current.phase,
         rightTab: editorRemoteStateRef.current.outputTab,
+        ai: editorRemoteStateRef.current.ai,
       }),
       selectProject: onSelectProject,
       openFile: (path) => openFile(path),
@@ -875,6 +1020,11 @@ export function ProjectWorkspace({
           setOutputTab(tab);
         }
       },
+      aiPrompt: handleAiPrompt,
+      aiPause: handleAiPause,
+      aiResume: handleAiResume,
+      aiStop: handleAiStop,
+      aiFinish: handleAiFinish,
     });
     return () => {
       registerEditorController(null);
@@ -886,6 +1036,11 @@ export function ProjectWorkspace({
     handleRun,
     handleStop,
     clearConsoleOutput,
+    handleAiPrompt,
+    handleAiPause,
+    handleAiResume,
+    handleAiStop,
+    handleAiFinish,
   ]);
 
   useEffect(() => {
@@ -894,10 +1049,11 @@ export function ProjectWorkspace({
     project.id,
     project.title,
     availableProjects,
-    workspace.files,
+    filePathsKey,
     workspace.activeFile,
     phase,
     outputTab,
+    aiState,
     notifyEditorStateChanged,
   ]);
 
@@ -1417,6 +1573,7 @@ export function ProjectWorkspace({
         <div className="min-h-[260px] flex-1 overflow-auto">
           {activeFileObj ? (
             <CodeMirrorEditor
+              ref={editorRef}
               value={activeFileObj.content}
               onChange={handleEditorChange}
               language={inferCodeLanguage(activeFileObj.path) ?? "plaintext"}

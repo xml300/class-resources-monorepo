@@ -46,6 +46,11 @@ export interface EditorRemoteController {
   stop: () => void;
   clearConsole: () => void;
   setTab: (tab: "instructions" | "console" | "preview" | "api") => void;
+  aiPrompt?: (prompt: string, mode?: "insert" | "replace", wpm?: number) => void;
+  aiPause?: () => void;
+  aiResume?: () => void;
+  aiStop?: () => void;
+  aiFinish?: () => void;
 }
 
 export interface HostLogEntry {
@@ -95,6 +100,11 @@ const DEFAULT_EDITOR_STATE: RemoteEditorState = {
   activeFile: null,
   phase: "idle",
   rightTab: "console",
+  ai: {
+    status: "idle",
+    wpm: 120,
+    error: null,
+  },
 };
 
 const WebRtcHostContext = createContext<WebRtcHostContextValue | null>(null);
@@ -421,6 +431,31 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
         case "editor_set_tab": {
           editorCtrlRef.current?.setTab(cmd.tab);
           pushLog(`Editor → Tab ${cmd.tab}`);
+          break;
+        }
+        case "editor_ai_prompt": {
+          editorCtrlRef.current?.aiPrompt?.(cmd.prompt, cmd.mode, cmd.wpm);
+          pushLog("Editor → AI stream");
+          break;
+        }
+        case "editor_ai_pause": {
+          editorCtrlRef.current?.aiPause?.();
+          pushLog("Editor → AI pause");
+          break;
+        }
+        case "editor_ai_resume": {
+          editorCtrlRef.current?.aiResume?.();
+          pushLog("Editor → AI resume");
+          break;
+        }
+        case "editor_ai_stop": {
+          editorCtrlRef.current?.aiStop?.();
+          pushLog("Editor → AI stop");
+          break;
+        }
+        case "editor_ai_finish": {
+          editorCtrlRef.current?.aiFinish?.();
+          pushLog("Editor → AI finish");
           break;
         }
         case "request_state": {
