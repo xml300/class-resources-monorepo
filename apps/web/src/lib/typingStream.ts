@@ -3,28 +3,60 @@ import type { AiStreamRequestInput } from "@repo/shared";
 export const DEFAULT_TYPING_WPM = 120;
 
 /**
- * Compute per-character delay in milliseconds for a target WPM
- * (standard 5 chars/word => 120 WPM = 600 chars/min = 100 ms/char average).
+ * Take the next unit to insert:
+ * - On a newline, consumes the newline plus any leading horizontal indentation
+ *   (spaces/tabs) in one instant chunk, mimicking IDE auto-indent.
+ * - Otherwise, consumes a single character.
+ */
+export function takeNextTypingChunk(queue: string): {
+  chunk: string;
+  rest: string;
+  isLineBreak: boolean;
+} {
+  if (queue[0] === "\n") {
+    let end = 1;
+    while (end < queue.length && (queue[end] === " " || queue[end] === "\t")) {
+      end += 1;
+    }
+    return {
+      chunk: queue.slice(0, end),
+      rest: queue.slice(end),
+      isLineBreak: true,
+    };
+  }
+  return {
+    chunk: queue[0],
+    rest: queue.slice(1),
+    isLineBreak: false,
+  };
+}
+
+/**
+ * Compute delay in milliseconds after emitting a typing chunk.
+ * - Regular keystrokes: crisp 40-50ms (scaled if wpm != 120).
+ * - Line breaks (with instant indentation): natural human pause between lines
+ *   (~180-290ms, slightly longer after closing braces or blank lines).
  */
 export function computeCharDelayMs(
-  char: string,
+  chunk: string,
   wpm = DEFAULT_TYPING_WPM,
-  jitter = true
+  jitter = true,
+  prevChar = ""
 ): number {
   const safeWpm = Math.max(30, Math.min(400, wpm));
-  const baseMs = 60_000 / (safeWpm * 5);
+  const speedScale = DEFAULT_TYPING_WPM / safeWpm;
 
-  let factor = 0.95;
-  if (char === "\n") {
-    factor = 1.5;
-  } else if (char === " " || char === "\t") {
-    factor = 0.55;
-  } else if (";{}()[].,:".includes(char)) {
-    factor = 1.15;
+  if (chunk.startsWith("\n")) {
+    const isBlockEnd = prevChar === "}" || prevChar === "\n";
+    const basePause = isBlockEnd ? 310 : 220;
+    const variance = jitter ? 0.8 + Math.random() * 0.45 : 1;
+    return Math.max(60, Math.round(basePause * speedScale * variance));
   }
 
-  const variance = jitter ? 0.9 + Math.random() * 0.2 : 1;
-  return Math.max(12, Math.round(baseMs * factor * variance));
+  // Snappy 40-50ms keystrokes at default 120 WPM
+  const baseKeyMs = 45;
+  const variance = jitter ? 0.89 + Math.random() * 0.22 : 1; // ~40-50ms
+  return Math.max(15, Math.round(baseKeyMs * speedScale * variance));
 }
 
 /**
@@ -120,6 +152,8 @@ export function startAiTypingStream(
   let stopped = false;
   let finishing = false;
   let timerId: number | null = null;
+  let lastChar = "";
+  let atLineStart = false;
 
   const clearTimer = () => {
     if (timerId !== null) {
@@ -153,16 +187,44 @@ export function startAiTypingStream(
       return;
     }
 
-    const ch = queue[0];
-    queue = queue.slice(1);
-    options.onText(ch);
+    let chunk: string;
+    let isLineBreak = false;
+
+    // If a newline ended the previous chunk and indentation arrives next, emit it instantly
+    if (atLineStart && (queue[0] === " " || queue[0] === "\t")) {
+      let end = 1;
+      while (end < queue.length && (queue[end] === " " || queue[end] === "\t")) {
+        end += 1;
+      }
+      chunk = queue.slice(0, end);
+      queue = queue.slice(end);
+      atLineStart = false;
+      options.onText(chunk);
+      if (queue.length === 0) {
+        completeIfDone();
+        return;
+      }
+      // Instant indentation — continue immediately to the first code character
+      scheduleNext();
+      return;
+    }
+
+    const prevChar = lastChar;
+    const next = takeNextTypingChunk(queue);
+    chunk = next.chunk;
+    queue = next.rest;
+    isLineBreak = next.isLineBreak;
+    atLineStart = isLineBreak && chunk === "\n";
+    lastChar = isLineBreak ? "\n" : chunk;
+
+    options.onText(chunk);
 
     if (queue.length === 0) {
       completeIfDone();
       return;
     }
 
-    const delay = computeCharDelayMs(ch, wpm, true);
+    const delay = computeCharDelayMs(chunk, wpm, true, prevChar);
     timerId = window.setTimeout(() => {
       timerId = null;
       scheduleNext();
