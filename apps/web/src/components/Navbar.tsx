@@ -26,6 +26,8 @@ export function Navbar() {
   const hasStudentSidebar =
     !isAdminRoute && !isRemoteRoute && !isEditorRoute && !isSlidesRoute;
 
+  if (isRemoteRoute) return null;
+
   const handleLogout = async () => {
     await logout();
     navigate("/");

@@ -352,31 +352,37 @@ export function RemoteControlPage() {
   const isConnected = connState === "connected";
 
   return (
-    <div className="mx-auto max-w-md space-y-4 px-3 py-4 pb-12 sm:px-4">
-      {/* Remote Header & Connection Card */}
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/90 p-4 shadow-2xl">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-700/60 bg-emerald-950/70 text-emerald-400">
-              <Radio className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-bold text-zinc-100">
-                WebRTC Remote Control
-              </h1>
-              <p className="text-[11px] text-zinc-400">
-                Direct peer-to-peer controller
-              </p>
-            </div>
+    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-zinc-950 px-4 py-4 pb-10">
+      {/* Compact Top Bar */}
+      <header className="flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-950/90 text-emerald-400">
+            <Radio className="h-4 w-4" />
           </div>
+          <div>
+            <h1 className="text-sm font-semibold text-zinc-100">
+              Remote Control
+            </h1>
+            {isConnected && snapshot ? (
+              <p className="max-w-[13rem] truncate font-mono text-[11px] text-zinc-400">
+                {snapshot.pathname}
+              </p>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Peer-to-peer presenter remote
+              </p>
+            )}
+          </div>
+        </div>
 
+        <div className="flex items-center gap-1.5">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
               isConnected
-                ? "bg-emerald-950 text-emerald-300 ring-1 ring-emerald-700/70"
+                ? "bg-emerald-950/90 text-emerald-300"
                 : connState === "connecting"
-                  ? "bg-amber-950 text-amber-300 ring-1 ring-amber-700/70"
-                  : "bg-zinc-800 text-zinc-400"
+                  ? "bg-amber-950/90 text-amber-300"
+                  : "bg-zinc-900 text-zinc-400"
             }`}
           >
             {isConnected ? (
@@ -385,182 +391,189 @@ export function RemoteControlPage() {
               <WifiOff className="h-3 w-3" />
             )}
             {isConnected
-              ? "P2P Live"
+              ? "Live"
               : connState === "connecting"
                 ? "Pairing..."
                 : "Offline"}
           </span>
-        </div>
-
-        <form onSubmit={handleConnectSubmit} className="mt-3 flex gap-2">
-          <input
-            type="text"
-            value={roomInput}
-            onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
-            placeholder="Room code (e.g. ABCD-1234)"
-            className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm tracking-wider text-zinc-100 placeholder:font-sans placeholder:tracking-normal placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
-          />
-          {isConnected ? (
+          {isConnected && (
             <button
               type="button"
               onClick={disconnect}
-              className="rounded-xl border border-red-900/70 bg-red-950/50 px-3.5 py-2 text-xs font-semibold text-red-300 hover:bg-red-950"
+              className="rounded-lg bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-300 transition hover:bg-red-950"
             >
-              Disconnect
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!roomInput.trim() || connState === "connecting"}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
-            >
-              Connect
+              Exit
             </button>
           )}
-        </form>
+        </div>
+      </header>
 
-        {error && (
-          <div className="mt-2.5 rounded-xl border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-            {error}
-          </div>
-        )}
+      {/* Focused Pairing View when Disconnected */}
+      {!isConnected ? (
+        <div className="flex flex-1 flex-col justify-center py-10">
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-zinc-100">
+                Connect to Host Screen
+              </h2>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Click <span className="font-medium text-zinc-200">Remote</span>{" "}
+                in the top bar of the host screen, start a session, and enter
+                the 6-character room code below.
+              </p>
+            </div>
 
-        {isConnected && snapshot && (
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-[11px] text-zinc-400">
-            <span className="truncate font-mono text-zinc-200">
-              {snapshot.pathname}
-            </span>
-            <span className="shrink-0 text-emerald-400">
-              {snapshot.slides.active
-                ? `Slide ${snapshot.slides.currentSlide}/${snapshot.slides.totalSlides || "?"}`
-                : snapshot.editor.active
-                  ? `Editor`
-                  : `Zoom ${snapshot.zoomPercent}%`}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* Main Remote Shell */}
-      <div
-        className={`space-y-4 transition-opacity ${
-          isConnected ? "opacity-100" : "pointer-events-none opacity-45"
-        }`}
-      >
-        {/* Quick Navigation Bar */}
-        <div className="rounded-3xl border border-zinc-800 bg-zinc-900/85 p-3">
-          <div className="grid grid-cols-5 gap-1.5">
-            <button
-              type="button"
-              onClick={() => sendCommand({ type: "history", action: "back" })}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] font-medium text-zinc-300 active:scale-95 hover:border-zinc-700"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back
-            </button>
-            <button
-              type="button"
-              onClick={() => sendCommand({ type: "navigate", path: "/" })}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] font-medium text-zinc-300 active:scale-95 hover:border-zinc-700"
-            >
-              <Home className="h-4 w-4 text-emerald-400" />
-              Home
-            </button>
-            <button
-              type="button"
-              onClick={() => sendCommand({ type: "navigate", path: "/slides" })}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] font-medium text-zinc-300 active:scale-95 hover:border-zinc-700"
-            >
-              <Presentation className="h-4 w-4 text-amber-400" />
-              Slides
-            </button>
-            <button
-              type="button"
-              onClick={() => sendCommand({ type: "navigate", path: "/editor" })}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] font-medium text-zinc-300 active:scale-95 hover:border-zinc-700"
-            >
-              <Code2 className="h-4 w-4 text-sky-400" />
-              Editor
-            </button>
-            <button
-              type="button"
-              onClick={() => sendCommand({ type: "history", action: "forward" })}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] font-medium text-zinc-300 active:scale-95 hover:border-zinc-700"
-            >
-              <ArrowRight className="h-4 w-4" />
-              Fwd
-            </button>
-          </div>
-
-          {/* Day Switcher */}
-          {snapshot && snapshot.days.length > 0 && (
-            <div className="mt-2.5 flex items-center gap-1.5">
+            <form onSubmit={handleConnectSubmit} className="space-y-2.5">
+              <input
+                type="text"
+                value={roomInput}
+                onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                maxLength={12}
+                autoCapitalize="characters"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="6-char room code (e.g. A1B2C3)"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-3 font-mono text-sm tracking-widest text-zinc-100 placeholder:font-sans placeholder:tracking-normal placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
+              />
               <button
-                type="button"
-                onClick={() =>
-                  sendCommand({ type: "set_day", direction: "prev" })
-                }
-                className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 active:scale-95"
+                type="submit"
+                disabled={!roomInput.trim() || connState === "connecting"}
+                className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white transition hover:bg-emerald-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
               >
-                Prev Day
+                {connState === "connecting" ? "Connecting..." : "Connect"}
               </button>
-              <select
-                value={snapshot.activeDayNumber ?? ""}
-                onChange={(e) =>
-                  sendCommand({
-                    type: "set_day",
-                    dayNumber: Number(e.target.value),
-                  })
-                }
-                className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs font-medium text-zinc-100 focus:outline-none"
+            </form>
+
+            {error && (
+              <div className="rounded-xl border border-red-900/60 bg-red-950/40 px-3 py-2.5 text-xs text-red-300">
+                {error}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Connected Remote Shell (Flat, Zero Nested Card-on-Card Clutter) */
+        <div className="mt-3 space-y-4">
+          {/* Quick Navigation Strip */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-5 gap-1.5">
+              <button
+                type="button"
+                onClick={() => sendCommand({ type: "history", action: "back" })}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] font-medium text-zinc-300 transition active:scale-95 hover:bg-zinc-800"
               >
-                {snapshot.days.map((d) => (
-                  <option key={d.id} value={d.dayNumber}>
-                    Day {d.dayNumber} — {d.title}
-                  </option>
-                ))}
-              </select>
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={() => sendCommand({ type: "navigate", path: "/" })}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] font-medium text-zinc-300 transition active:scale-95 hover:bg-zinc-800"
+              >
+                <Home className="h-4 w-4 text-emerald-400" />
+                Home
+              </button>
               <button
                 type="button"
                 onClick={() =>
-                  sendCommand({ type: "set_day", direction: "next" })
+                  sendCommand({ type: "navigate", path: "/slides" })
                 }
-                className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 active:scale-95"
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] font-medium text-zinc-300 transition active:scale-95 hover:bg-zinc-800"
               >
-                Next Day
+                <Presentation className="h-4 w-4 text-amber-400" />
+                Slides
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  sendCommand({ type: "navigate", path: "/editor" })
+                }
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] font-medium text-zinc-300 transition active:scale-95 hover:bg-zinc-800"
+              >
+                <Code2 className="h-4 w-4 text-sky-400" />
+                Editor
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  sendCommand({ type: "history", action: "forward" })
+                }
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] font-medium text-zinc-300 transition active:scale-95 hover:bg-zinc-800"
+              >
+                <ArrowRight className="h-4 w-4" />
+                Fwd
               </button>
             </div>
-          )}
-        </div>
 
-        {/* Mode Tabs */}
-        <div className="grid grid-cols-4 gap-1 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-1 text-xs font-medium">
-          {(
-            [
-              ["slides", "Slides"],
-              ["page", "Page"],
-              ["editor", "Editor"],
-              ["resources", "Items"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`rounded-xl py-2 transition ${
-                activeTab === id
-                  ? "bg-emerald-600 text-white shadow"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+            {/* Day Switcher */}
+            {snapshot && snapshot.days.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendCommand({ type: "set_day", direction: "prev" })
+                  }
+                  className="rounded-lg bg-zinc-900 px-2.5 py-2 text-xs font-medium text-zinc-300 active:scale-95"
+                >
+                  Prev
+                </button>
+                <select
+                  value={snapshot.activeDayNumber ?? ""}
+                  onChange={(e) =>
+                    sendCommand({
+                      type: "set_day",
+                      dayNumber: Number(e.target.value),
+                    })
+                  }
+                  className="min-w-0 flex-1 rounded-lg bg-zinc-900 px-2.5 py-2 text-xs font-medium text-zinc-100 focus:outline-none"
+                >
+                  {snapshot.days.map((d) => (
+                    <option key={d.id} value={d.dayNumber}>
+                      Day {d.dayNumber} — {d.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendCommand({ type: "set_day", direction: "next" })
+                  }
+                  className="rounded-lg bg-zinc-900 px-2.5 py-2 text-xs font-medium text-zinc-300 active:scale-95"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Mode Tabs */}
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-900 p-1 text-xs font-medium">
+            {(
+              [
+                ["slides", "Slides"],
+                ["page", "Page"],
+                ["editor", "Editor"],
+                ["resources", "Resources"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`rounded-lg py-2 transition ${
+                  activeTab === id
+                    ? "bg-emerald-600 text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
         {/* SLIDES CLICKER TAB */}
         {activeTab === "slides" && (
-          <div className="space-y-3 rounded-3xl border border-zinc-800 bg-zinc-900/85 p-4">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-200">
                 {snapshot?.slides.active
@@ -719,7 +732,7 @@ export function RemoteControlPage() {
 
         {/* PAGE & SCROLL CONTROL TAB */}
         {activeTab === "page" && (
-          <div className="space-y-3 rounded-3xl border border-zinc-800 bg-zinc-900/85 p-4">
+          <div className="space-y-3">
             {/* Scroll D-Pad */}
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -727,7 +740,7 @@ export function RemoteControlPage() {
                 onClick={() =>
                   sendCommand({ type: "scroll", direction: "up" })
                 }
-                className="flex h-16 items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-zinc-950 text-sm font-semibold text-zinc-100 active:scale-95"
+                className="flex h-14 items-center justify-center gap-2 rounded-xl bg-zinc-900 text-sm font-semibold text-zinc-100 active:scale-95"
               >
                 <ArrowUp className="h-5 w-5 text-emerald-400" />
                 Scroll Up
@@ -737,7 +750,7 @@ export function RemoteControlPage() {
                 onClick={() =>
                   sendCommand({ type: "scroll", direction: "down" })
                 }
-                className="flex h-16 items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-zinc-950 text-sm font-semibold text-zinc-100 active:scale-95"
+                className="flex h-14 items-center justify-center gap-2 rounded-xl bg-zinc-900 text-sm font-semibold text-zinc-100 active:scale-95"
               >
                 <ArrowDown className="h-5 w-5 text-emerald-400" />
                 Scroll Down
@@ -747,7 +760,7 @@ export function RemoteControlPage() {
                 onClick={() =>
                   sendCommand({ type: "scroll", direction: "top" })
                 }
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300 active:scale-95"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-zinc-300 active:scale-95"
               >
                 <ChevronsUp className="h-4 w-4" />
                 Top
@@ -757,7 +770,7 @@ export function RemoteControlPage() {
                 onClick={() =>
                   sendCommand({ type: "scroll", direction: "bottom" })
                 }
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300 active:scale-95"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-zinc-300 active:scale-95"
               >
                 <ChevronsDown className="h-4 w-4" />
                 Bottom
@@ -765,11 +778,11 @@ export function RemoteControlPage() {
             </div>
 
             {/* Zoom & Sidebar */}
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
                 onClick={() => sendCommand({ type: "zoom", action: "out" })}
-                className="flex flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] text-zinc-300 active:scale-95"
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] text-zinc-300 active:scale-95"
               >
                 <ZoomOut className="h-4 w-4" />
                 Zoom −
@@ -777,14 +790,17 @@ export function RemoteControlPage() {
               <button
                 type="button"
                 onClick={() => sendCommand({ type: "zoom", action: "reset" })}
-                className="flex flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 font-mono text-[11px] font-semibold text-zinc-200 active:scale-95"
+                className="flex flex-col items-center justify-center gap-0.5 rounded-xl bg-zinc-900 py-2.5 text-zinc-200 active:scale-95"
               >
-                {snapshot?.zoomPercent ?? 100}%
+                <span className="font-mono text-xs font-semibold leading-none">
+                  {snapshot?.zoomPercent ?? 100}%
+                </span>
+                <span className="text-[10px] text-zinc-500">Reset</span>
               </button>
               <button
                 type="button"
                 onClick={() => sendCommand({ type: "zoom", action: "in" })}
-                className="flex flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] text-zinc-300 active:scale-95"
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] text-zinc-300 active:scale-95"
               >
                 <ZoomIn className="h-4 w-4" />
                 Zoom +
@@ -792,7 +808,7 @@ export function RemoteControlPage() {
               <button
                 type="button"
                 onClick={() => sendCommand({ type: "toggle_sidebar" })}
-                className="flex flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-[10px] text-zinc-300 active:scale-95"
+                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-zinc-900 py-2.5 text-[10px] text-zinc-300 active:scale-95"
               >
                 <PanelLeft className="h-4 w-4" />
                 Sidebar
@@ -800,7 +816,7 @@ export function RemoteControlPage() {
             </div>
 
             {/* Jump Sections */}
-            <div className="flex flex-wrap gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {(["challenges", "code", "projects"] as const).map((sec) => (
                 <button
                   key={sec}
@@ -808,29 +824,30 @@ export function RemoteControlPage() {
                   onClick={() =>
                     sendCommand({ type: "jump_section", section: sec })
                   }
-                  className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 py-2 text-xs font-medium capitalize text-zinc-300 active:scale-95"
+                  className="rounded-xl bg-zinc-900 py-2 text-xs font-medium capitalize text-zinc-300 active:scale-95"
                 >
                   #{sec}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() =>
-                  sendCommand({ type: "history", action: "reload" })
-                }
-                title="Reload host page"
-                className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-300 active:scale-95"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
             </div>
 
+            <button
+              type="button"
+              onClick={() =>
+                sendCommand({ type: "history", action: "reload" })
+              }
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-900 py-2 text-xs font-medium text-zinc-300 active:scale-95"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reload Host Page
+            </button>
+
             {/* On-Screen Spotlight Banner */}
-            <form onSubmit={handleBannerSubmit} className="space-y-2 border-t border-zinc-800 pt-3">
+            <form onSubmit={handleBannerSubmit} className="space-y-2 border-t border-zinc-800/80 pt-3">
               <div className="flex items-center justify-between text-xs text-zinc-400">
                 <span className="inline-flex items-center gap-1.5 font-medium text-zinc-300">
                   <Megaphone className="h-3.5 w-3.5 text-emerald-400" />
-                  On-Screen Spotlight Message
+                  Spotlight Banner
                 </span>
                 {snapshot?.banner && (
                   <button
@@ -850,7 +867,7 @@ export function RemoteControlPage() {
                   value={bannerText}
                   onChange={(e) => setBannerText(e.target.value)}
                   placeholder="Show a message on screen..."
-                  className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
+                  className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -865,7 +882,7 @@ export function RemoteControlPage() {
 
         {/* EDITOR CONTROL TAB */}
         {activeTab === "editor" && (
-          <div className="space-y-3 rounded-3xl border border-zinc-800 bg-zinc-900/85 p-4">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-200">
                 {snapshot?.editor.projectTitle || "Project Editor Control"}
@@ -1328,16 +1345,16 @@ export function RemoteControlPage() {
 
         {/* DAY RESOURCES LAUNCHER TAB */}
         {activeTab === "resources" && (
-          <div className="space-y-2 rounded-3xl border border-zinc-800 bg-zinc-900/85 p-4">
-            <div className="text-xs font-semibold text-zinc-200">
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-zinc-400">
               Day {snapshot?.activeDayNumber ?? "—"} Resources
             </div>
             {!snapshot?.dayResources?.length ? (
-              <p className="py-4 text-center text-xs text-zinc-500">
+              <p className="py-6 text-center text-xs text-zinc-500">
                 No resources available for the active day.
               </p>
             ) : (
-              <div className="max-h-72 space-y-1.5 overflow-y-auto">
+              <div className="max-h-80 divide-y divide-zinc-800/70 overflow-y-auto border-t border-zinc-800/70">
                 {snapshot.dayResources.map((r) => (
                   <button
                     key={r.id}
@@ -1360,7 +1377,7 @@ export function RemoteControlPage() {
                         });
                       }
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-left transition active:scale-[0.99] hover:border-emerald-700"
+                    className="flex w-full items-center justify-between gap-2 py-2.5 text-left transition active:scale-[0.99] hover:text-emerald-300"
                   >
                     <div className="min-w-0">
                       <div className="truncate text-xs font-medium text-zinc-100">
@@ -1381,7 +1398,8 @@ export function RemoteControlPage() {
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

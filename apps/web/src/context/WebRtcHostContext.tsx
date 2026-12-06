@@ -643,8 +643,16 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
     setStatus("starting");
     setError(null);
 
+    const abortController = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      abortController.abort();
+    }, 10000);
+
     try {
-      const res = await fetch("/api/webrtc/rooms", { method: "POST" });
+      const res = await fetch("/api/webrtc/rooms", {
+        method: "POST",
+        signal: abortController.signal,
+      });
       if (!res.ok) {
         throw new Error(`Failed to create room (${res.status})`);
       }
@@ -665,9 +673,32 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
       );
       eventSourceRef.current = es;
 
-      es.addEventListener("connected", () => {
+      let markedHosting = false;
+      const markHosting = () => {
+        if (markedHosting) return;
+        markedHosting = true;
+        window.clearTimeout(timeoutId);
         setStatus("hosting");
         pushLog(`Hosting room ${data.code}`);
+      };
+
+      const sseTimeoutId = window.setTimeout(() => {
+        if (!markedHosting && eventSourceRef.current === es) {
+          es.close();
+          eventSourceRef.current = null;
+          setStatus("error");
+          setError("Timed out connecting to signaling server. Please retry.");
+        }
+      }, 10000);
+
+      es.onopen = () => {
+        window.clearTimeout(sseTimeoutId);
+        markHosting();
+      };
+
+      es.addEventListener("connected", () => {
+        window.clearTimeout(sseTimeoutId);
+        markHosting();
       });
 
       es.addEventListener("signal", (event) => {
@@ -707,15 +738,22 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
       });
 
       es.onerror = () => {
-        // EventSource auto-reconnects; only mark error if permanently closed
-        if (es.readyState === EventSource.CLOSED) {
+        if (!markedHosting || es.readyState === EventSource.CLOSED) {
+          window.clearTimeout(sseTimeoutId);
           setStatus("error");
-          setError("Signaling connection closed");
+          setError("Signaling connection failed. Please retry.");
         }
       };
     } catch (err) {
+      window.clearTimeout(timeoutId);
       setStatus("error");
-      setError(err instanceof Error ? err.message : "Failed to start host");
+      setError(
+        err instanceof Error && err.name === "AbortError"
+          ? "Request timed out while creating room. Please retry."
+          : err instanceof Error
+            ? err.message
+            : "Failed to start host"
+      );
     }
   }, [cleanupPeer, createPeerForClient, pushLog, status]);
 

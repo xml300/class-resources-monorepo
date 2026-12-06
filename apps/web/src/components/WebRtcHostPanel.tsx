@@ -42,66 +42,81 @@ export function WebRtcHostPanel() {
   };
 
   return (
-    <div className="fixed top-18 right-3 z-50 w-[min(94vw,24rem)] rounded-2xl border border-zinc-800 bg-zinc-950/95 p-4 shadow-2xl backdrop-blur sm:right-6">
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
-        <div className="flex items-center gap-2">
-          <div
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
-              status === "hosting"
-                ? "border-emerald-700/70 bg-emerald-950/80 text-emerald-400"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400"
-            }`}
-          >
-            <Radio className="h-4 w-4" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">
-              WebRTC Remote Host
-            </h3>
-            <p className="text-[11px] text-zinc-400">
-              Control this page, slides & editor from another device
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => setPanelOpen(false)}
-          aria-label="Close remote host panel"
-          className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      <div className="mt-3 space-y-3">
-        {error && (
-          <div className="rounded-xl border border-red-900/70 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-            {error}
-          </div>
-        )}
-
-        {status === "idle" || status === "error" ? (
-          <div className="space-y-3">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Start a peer-to-peer WebRTC host session to receive remote control
-              commands (navigation, scrolling, Google Slides clicker, and code
-              editor controls) over the network.
-            </p>
-            <button
-              type="button"
-              onClick={() => void startHosting()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-emerald-500"
+    <>
+      <div
+        onClick={() => setPanelOpen(false)}
+        className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs sm:hidden"
+      />
+      <div className="fixed inset-x-3 top-16 z-50 mx-auto max-w-sm rounded-2xl border border-zinc-700/80 bg-zinc-950/98 p-4 shadow-2xl ring-1 ring-white/10 backdrop-blur sm:left-auto sm:right-5 sm:mx-0 sm:w-96">
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                status === "hosting"
+                  ? "bg-emerald-950/90 text-emerald-400"
+                  : "bg-zinc-900 text-zinc-400"
+              }`}
             >
               <Radio className="h-4 w-4" />
-              Start Remote Host Session
-            </button>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                WebRTC Remote Host
+              </h3>
+              <p className="text-[11px] text-zinc-300">
+                Control this page, slides &amp; editor from your phone
+              </p>
+            </div>
           </div>
-        ) : status === "starting" ? (
-          <div className="flex items-center justify-center gap-2 py-4 text-xs text-zinc-400">
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
-            Creating signaling room...
-          </div>
-        ) : (
+          <button
+            type="button"
+            onClick={() => setPanelOpen(false)}
+            aria-label="Close remote host panel"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-3 space-y-3">
+          {error && (
+            <div className="rounded-xl border border-red-900/70 bg-red-950/40 px-3 py-2 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+
+          {status === "idle" || status === "error" ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Start a peer-to-peer WebRTC host session to control navigation,
+                slides, and the live code editor from your phone.
+              </p>
+              <button
+                type="button"
+                onClick={() => void startHosting()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-emerald-500"
+              >
+                <Radio className="h-4 w-4" />
+                {status === "error"
+                  ? "Retry Remote Host Session"
+                  : "Start Remote Host Session"}
+              </button>
+            </div>
+          ) : status === "starting" ? (
+            <div className="flex items-center justify-between gap-2 py-3 text-xs text-zinc-300">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
+                Creating signaling room...
+              </span>
+              <button
+                type="button"
+                onClick={() => void stopHosting()}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2.5">
               <div>
@@ -217,6 +232,7 @@ export function WebRtcHostPanel() {
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 }
