@@ -85,7 +85,7 @@ webrtcRouter.get("/rooms/:code/events", (req, res) => {
 
   const heartbeat = setInterval(() => {
     res.write(": ping\n\n");
-  }, 20_000);
+  }, 45_000);
 
   req.on("close", () => {
     clearInterval(heartbeat);

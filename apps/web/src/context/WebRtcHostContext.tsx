@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  diffRemoteState,
   isGoogleSlidesUrl,
   remoteCommandSchema,
   type RemoteCommand,
@@ -22,8 +23,20 @@ import { useDays } from "./DaysContext";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
 ];
+
+const ICE_BATCH_DELAY_MS = 60;
+const SNAPSHOT_COALESCE_MS = 40;
+
+const NO_STATE_CHANGE_COMMANDS = new Set<RemoteCommand["type"]>([
+  "slides_pointer",
+  "scroll",
+  "toggle_sidebar",
+  "slides_fullscreen",
+  "request_state",
+  "editor_clear_console",
+  "history",
+]);
 
 export interface SlidesRemoteController {
   getState: () => RemoteSlideState;
@@ -135,6 +148,9 @@ interface PeerEntry {
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   open: boolean;
+  lastSnapshot: RemoteStateSnapshot | null;
+  iceQueue: RTCIceCandidateInit[];
+  iceFlushTimer: number | null;
 }
 
 export function WebRtcHostProvider({ children }: { children: ReactNode }) {
@@ -160,6 +176,7 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
   const slidesCtrlRef = useRef<SlidesRemoteController | null>(null);
   const editorCtrlRef = useRef<EditorRemoteController | null>(null);
+  const broadcastTimerRef = useRef<number | null>(null);
 
   // Keep latest reactive values in refs for command handler / snapshot builder
   const latestRef = useRef({
@@ -204,7 +221,6 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
     return {
       type: "state_snapshot",
       pathname: cur.pathname,
-      title: document.title || "Class Resources",
       zoomPercent: cur.zoomPercent,
       banner: cur.banner,
       activeDayNumber: cur.activeDay?.dayNumber ?? null,
@@ -219,27 +235,58 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
         title: r.title,
         type: r.type,
         isSlides: r.type === "SLIDES" || isGoogleSlidesUrl(r.url),
-        url: r.url,
       })),
       slides: slidesState,
       editor: editorState,
-      updatedAt: Date.now(),
     };
   }, []);
 
+  const sendSnapshotToPeer = useCallback(
+    (entry: PeerEntry, snapshot: RemoteStateSnapshot, forceFull = false) => {
+      if (!entry.dc || entry.dc.readyState !== "open") return;
+      try {
+        if (forceFull || !entry.lastSnapshot) {
+          entry.dc.send(JSON.stringify(snapshot));
+          entry.lastSnapshot = snapshot;
+          return;
+        }
+        const patch = diffRemoteState(entry.lastSnapshot, snapshot);
+        if (!patch) return;
+        entry.dc.send(JSON.stringify(patch));
+        entry.lastSnapshot = snapshot;
+      } catch {
+        // ignore transient send errors
+      }
+    },
+    []
+  );
+
   const broadcastSnapshot = useCallback(() => {
-    const snapshot = buildSnapshot();
-    const raw = JSON.stringify(snapshot);
+    let hasOpenPeer = false;
     for (const entry of peersRef.current.values()) {
       if (entry.dc && entry.dc.readyState === "open") {
-        try {
-          entry.dc.send(raw);
-        } catch {
-          // ignore transient send errors
-        }
+        hasOpenPeer = true;
+        break;
       }
     }
-  }, [buildSnapshot]);
+    if (!hasOpenPeer) return;
+
+    const snapshot = buildSnapshot();
+    for (const entry of peersRef.current.values()) {
+      sendSnapshotToPeer(entry, snapshot, false);
+    }
+  }, [buildSnapshot, sendSnapshotToPeer]);
+
+  const scheduleBroadcast = useCallback(
+    (delayMs = SNAPSHOT_COALESCE_MS) => {
+      if (broadcastTimerRef.current !== null) return;
+      broadcastTimerRef.current = window.setTimeout(() => {
+        broadcastTimerRef.current = null;
+        broadcastSnapshot();
+      }, delayMs);
+    },
+    [broadcastSnapshot]
+  );
 
   const sendSignal = useCallback(
     async (
@@ -265,7 +312,7 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
   );
 
   const executeCommand = useCallback(
-    (cmd: RemoteCommand) => {
+    (cmd: RemoteCommand, clientId: string) => {
       const cur = latestRef.current;
 
       switch (cmd.type) {
@@ -507,21 +554,31 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "request_state": {
-          broadcastSnapshot();
-          break;
+          const peer = peersRef.current.get(clientId);
+          if (peer) {
+            sendSnapshotToPeer(peer, buildSnapshot(), true);
+          }
+          return;
         }
       }
 
-      // Push updated state after command settles
-      window.setTimeout(broadcastSnapshot, 80);
+      // Skip snapshot broadcast for commands that do not affect snapshot state
+      if (!NO_STATE_CHANGE_COMMANDS.has(cmd.type)) {
+        scheduleBroadcast(60);
+      }
     },
-    [broadcastSnapshot, pushLog]
+    [buildSnapshot, pushLog, scheduleBroadcast, sendSnapshotToPeer]
   );
 
   const cleanupPeer = useCallback(
     (clientId: string) => {
       const existing = peersRef.current.get(clientId);
       if (existing) {
+        if (existing.iceFlushTimer !== null) {
+          window.clearTimeout(existing.iceFlushTimer);
+          existing.iceFlushTimer = null;
+        }
+        existing.iceQueue.length = 0;
         try {
           existing.dc?.close();
         } catch {
@@ -545,18 +602,47 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
 
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       const dc = pc.createDataChannel("remote-control", { ordered: true });
-      const entry: PeerEntry = { pc, dc, open: false };
+      const entry: PeerEntry = {
+        pc,
+        dc,
+        open: false,
+        lastSnapshot: null,
+        iceQueue: [],
+        iceFlushTimer: null,
+      };
       peersRef.current.set(clientId, entry);
 
+      const flushIceCandidates = () => {
+        if (entry.iceFlushTimer !== null) {
+          window.clearTimeout(entry.iceFlushTimer);
+          entry.iceFlushTimer = null;
+        }
+        if (entry.iceQueue.length === 0) return;
+        const batch = entry.iceQueue.splice(0, entry.iceQueue.length);
+        void sendSignal(code, hostToken, clientId, "ice-candidates", batch);
+      };
+
       pc.onicecandidate = (ev) => {
+        // Stop trickling late candidates once the P2P channel is already open
+        if (entry.open || pc.connectionState === "connected") {
+          entry.iceQueue.length = 0;
+          if (entry.iceFlushTimer !== null) {
+            window.clearTimeout(entry.iceFlushTimer);
+            entry.iceFlushTimer = null;
+          }
+          return;
+        }
         if (ev.candidate) {
-          void sendSignal(
-            code,
-            hostToken,
-            clientId,
-            "ice-candidate",
-            ev.candidate.toJSON()
-          );
+          entry.iceQueue.push(ev.candidate.toJSON());
+          if (entry.iceFlushTimer === null) {
+            entry.iceFlushTimer = window.setTimeout(
+              flushIceCandidates,
+              ICE_BATCH_DELAY_MS
+            );
+          }
+        } else {
+          // Gathering complete: flush remaining candidates immediately
+          flushIceCandidates();
         }
       };
 
@@ -573,9 +659,15 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
 
       dc.onopen = () => {
         entry.open = true;
+        if (entry.iceFlushTimer !== null) {
+          window.clearTimeout(entry.iceFlushTimer);
+          entry.iceFlushTimer = null;
+        }
+        entry.iceQueue.length = 0;
         syncConnectedCount();
         pushLog(`Remote connected (${clientId.slice(0, 6)})`);
-        broadcastSnapshot();
+        // Send initial full snapshot only to the newly connected peer
+        sendSnapshotToPeer(entry, buildSnapshot(), true);
       };
 
       dc.onclose = () => {
@@ -589,7 +681,7 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
           const parsedJson = JSON.parse(String(ev.data));
           const parsed = remoteCommandSchema.safeParse(parsedJson);
           if (parsed.success) {
-            executeCommand(parsed.data);
+            executeCommand(parsed.data, clientId);
           }
         } catch {
           // ignore malformed messages
@@ -603,17 +695,43 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
         sdp: offer.sdp,
       });
     },
-    [broadcastSnapshot, cleanupPeer, executeCommand, pushLog, sendSignal, syncConnectedCount]
+    [
+      buildSnapshot,
+      cleanupPeer,
+      executeCommand,
+      pushLog,
+      sendSignal,
+      sendSnapshotToPeer,
+      syncConnectedCount,
+    ]
   );
 
   const stopHosting = useCallback(async () => {
     const code = roomCodeRef.current;
     const token = hostTokenRef.current;
 
+    if (broadcastTimerRef.current !== null) {
+      window.clearTimeout(broadcastTimerRef.current);
+      broadcastTimerRef.current = null;
+    }
+
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
     }
+
+    // Notify connected remotes over P2P DataChannel before closing (clients close SSE once P2P opens)
+    const closedMsg = JSON.stringify({ type: "room_closed" });
+    for (const entry of peersRef.current.values()) {
+      if (entry.dc && entry.dc.readyState === "open") {
+        try {
+          entry.dc.send(closedMsg);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     for (const clientId of Array.from(peersRef.current.keys())) {
       cleanupPeer(clientId);
     }
@@ -728,6 +846,15 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
                   new RTCIceCandidate(env.payload as RTCIceCandidateInit)
                 );
               }
+            } else if (env.kind === "ice-candidates") {
+              const peer = peersRef.current.get(env.clientId);
+              if (peer && Array.isArray(env.payload)) {
+                for (const cand of env.payload as RTCIceCandidateInit[]) {
+                  if (cand) {
+                    await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
+                  }
+                }
+              }
             } else if (env.kind === "client-leave") {
               cleanupPeer(env.clientId);
             }
@@ -769,12 +896,12 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
     };
   }, [zoomPercent]);
 
-  // Broadcast state whenever route, day, zoom, or banner changes
+  // Broadcast delta state whenever route, day, zoom, or banner changes
   useEffect(() => {
     if (status === "hosting") {
-      broadcastSnapshot();
+      scheduleBroadcast();
     }
-  }, [status, location.pathname, activeDay, days, zoomPercent, banner, broadcastSnapshot]);
+  }, [status, location.pathname, activeDay, days, zoomPercent, banner, scheduleBroadcast]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -786,18 +913,22 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
   const registerSlidesController = useCallback(
     (ctrl: SlidesRemoteController | null) => {
       slidesCtrlRef.current = ctrl;
-      broadcastSnapshot();
+      scheduleBroadcast();
     },
-    [broadcastSnapshot]
+    [scheduleBroadcast]
   );
 
   const registerEditorController = useCallback(
     (ctrl: EditorRemoteController | null) => {
       editorCtrlRef.current = ctrl;
-      broadcastSnapshot();
+      scheduleBroadcast();
     },
-    [broadcastSnapshot]
+    [scheduleBroadcast]
   );
+
+  const notifyStateChanged = useCallback(() => {
+    scheduleBroadcast();
+  }, [scheduleBroadcast]);
 
   const value = useMemo<WebRtcHostContextValue>(
     () => ({
@@ -815,9 +946,9 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
       clearBanner: () => setBanner(null),
       recentLogs,
       registerSlidesController,
-      notifySlidesStateChanged: broadcastSnapshot,
+      notifySlidesStateChanged: notifyStateChanged,
       registerEditorController,
-      notifyEditorStateChanged: broadcastSnapshot,
+      notifyEditorStateChanged: notifyStateChanged,
     }),
     [
       status,
@@ -832,7 +963,7 @@ export function WebRtcHostProvider({ children }: { children: ReactNode }) {
       recentLogs,
       registerSlidesController,
       registerEditorController,
-      broadcastSnapshot,
+      notifyStateChanged,
     ]
   );
 

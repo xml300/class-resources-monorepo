@@ -43,12 +43,24 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { RemoteCommand, RemoteStateSnapshot } from "@repo/shared";
+import {
+  applyRemoteStatePatch,
+  type RemoteCommand,
+  type RemoteHostMessage,
+  type RemoteStateSnapshot,
+} from "@repo/shared";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
 ];
+
+const ICE_BATCH_DELAY_MS = 60;
+const POINTER_THROTTLE_MS = 50;
+const POINTER_MIN_DELTA = 0.004;
+
+function quantizeCoord(val: number): number {
+  return Math.round(Math.min(1, Math.max(0, val)) * 1000) / 1000;
+}
 
 type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
 type RemoteTab = "slides" | "page" | "editor" | "resources";
@@ -85,10 +97,14 @@ export function RemoteControlPage() {
   const esRef = useRef<EventSource | null>(null);
   const activeCodeRef = useRef<string | null>(null);
   const lastPointerSentRef = useRef(0);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const iceFlushTimerRef = useRef<number | null>(null);
+  const snapshotFallbackTimerRef = useRef<number | null>(null);
 
-  const disconnect = useCallback(() => {
+  const disconnect = useCallback((options?: { notifyServer?: boolean }) => {
+    const notifyServer = options?.notifyServer ?? true;
     const code = activeCodeRef.current;
-    if (code) {
+    if (code && notifyServer) {
       void fetch(`/api/webrtc/rooms/${encodeURIComponent(code)}/signal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -100,6 +116,14 @@ export function RemoteControlPage() {
       }).catch(() => {});
     }
 
+    if (iceFlushTimerRef.current !== null) {
+      window.clearTimeout(iceFlushTimerRef.current);
+      iceFlushTimerRef.current = null;
+    }
+    if (snapshotFallbackTimerRef.current !== null) {
+      window.clearTimeout(snapshotFallbackTimerRef.current);
+      snapshotFallbackTimerRef.current = null;
+    }
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
@@ -166,7 +190,7 @@ export function RemoteControlPage() {
         pcRef.current = pc;
 
         const sendSignal = async (
-          kind: "answer" | "ice-candidate" | "client-join",
+          kind: "answer" | "ice-candidate" | "ice-candidates" | "client-join",
           payload?: unknown
         ) => {
           await fetch(
@@ -184,32 +208,100 @@ export function RemoteControlPage() {
           );
         };
 
+        const iceQueue: RTCIceCandidateInit[] = [];
+        const flushIceCandidates = () => {
+          if (iceFlushTimerRef.current !== null) {
+            window.clearTimeout(iceFlushTimerRef.current);
+            iceFlushTimerRef.current = null;
+          }
+          if (iceQueue.length === 0) return;
+          const batch = iceQueue.splice(0, iceQueue.length);
+          void sendSignal("ice-candidates", batch);
+        };
+
         pc.onicecandidate = (ev) => {
+          // Stop trickling late candidates once the P2P DataChannel is open
+          if (
+            dcRef.current?.readyState === "open" ||
+            pc.connectionState === "connected"
+          ) {
+            iceQueue.length = 0;
+            if (iceFlushTimerRef.current !== null) {
+              window.clearTimeout(iceFlushTimerRef.current);
+              iceFlushTimerRef.current = null;
+            }
+            return;
+          }
           if (ev.candidate) {
-            void sendSignal("ice-candidate", ev.candidate.toJSON());
+            iceQueue.push(ev.candidate.toJSON());
+            if (iceFlushTimerRef.current === null) {
+              iceFlushTimerRef.current = window.setTimeout(
+                flushIceCandidates,
+                ICE_BATCH_DELAY_MS
+              );
+            }
+          } else {
+            flushIceCandidates();
           }
         };
 
         pc.ondatachannel = (ev) => {
           const dc = ev.channel;
           dcRef.current = dc;
+          let receivedInitialSnapshot = false;
+
           dc.onopen = () => {
+            // Signaling is complete once P2P DataChannel opens; close SSE to eliminate idle keepalive data
+            if (esRef.current) {
+              esRef.current.close();
+              esRef.current = null;
+            }
+            if (iceFlushTimerRef.current !== null) {
+              window.clearTimeout(iceFlushTimerRef.current);
+              iceFlushTimerRef.current = null;
+            }
+            iceQueue.length = 0;
+
             setConnState("connected");
             setError(null);
-            try {
-              dc.send(JSON.stringify({ type: "request_state" }));
-            } catch {
-              // ignore
-            }
+
+            // Host pushes the initial snapshot on dc.onopen; only request_state if it doesn't arrive
+            snapshotFallbackTimerRef.current = window.setTimeout(() => {
+              snapshotFallbackTimerRef.current = null;
+              if (!receivedInitialSnapshot && dc.readyState === "open") {
+                try {
+                  dc.send(JSON.stringify({ type: "request_state" }));
+                } catch {
+                  // ignore
+                }
+              }
+            }, 1500);
           };
           dc.onclose = () => {
+            if (snapshotFallbackTimerRef.current !== null) {
+              window.clearTimeout(snapshotFallbackTimerRef.current);
+              snapshotFallbackTimerRef.current = null;
+            }
             setConnState("disconnected");
           };
           dc.onmessage = (msgEv) => {
             try {
-              const data = JSON.parse(String(msgEv.data)) as RemoteStateSnapshot;
-              if (data && data.type === "state_snapshot") {
+              const data = JSON.parse(String(msgEv.data)) as RemoteHostMessage;
+              if (!data) return;
+              if (data.type === "state_snapshot") {
+                receivedInitialSnapshot = true;
+                if (snapshotFallbackTimerRef.current !== null) {
+                  window.clearTimeout(snapshotFallbackTimerRef.current);
+                  snapshotFallbackTimerRef.current = null;
+                }
                 setSnapshot(data);
+              } else if (data.type === "state_patch") {
+                setSnapshot((prev) =>
+                  prev ? applyRemoteStatePatch(prev, data) : prev
+                );
+              } else if (data.type === "room_closed") {
+                setError("Host ended the remote session.");
+                disconnect({ notifyServer: false });
               }
             } catch {
               // ignore
@@ -247,7 +339,7 @@ export function RemoteControlPage() {
               };
               if (env.kind === "room-closed") {
                 setError("Host ended the remote session.");
-                disconnect();
+                disconnect({ notifyServer: false });
                 return;
               }
               if (env.sender !== "host") return;
@@ -268,6 +360,12 @@ export function RemoteControlPage() {
                 await pc.addIceCandidate(
                   new RTCIceCandidate(env.payload as RTCIceCandidateInit)
                 );
+              } else if (env.kind === "ice-candidates" && Array.isArray(env.payload)) {
+                for (const cand of env.payload as RTCIceCandidateInit[]) {
+                  if (cand) {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
+                  }
+                }
               }
             } catch (err) {
               console.error("WebRTC client signaling error:", err);
@@ -276,7 +374,12 @@ export function RemoteControlPage() {
         });
 
         es.onerror = () => {
-          if (es.readyState === EventSource.CLOSED) {
+          // Only treat SSE close as an error if we haven't switched over to P2P yet
+          if (
+            esRef.current === es &&
+            dcRef.current?.readyState !== "open" &&
+            es.readyState === EventSource.CLOSED
+          ) {
             setConnState("error");
             setError("Signaling stream closed.");
           }
@@ -336,16 +439,26 @@ export function RemoteControlPage() {
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!pointerActive) return;
     const now = performance.now();
-    if (now - lastPointerSentRef.current < 30) return;
-    lastPointerSentRef.current = now;
+    if (now - lastPointerSentRef.current < POINTER_THROTTLE_MS) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const x = quantizeCoord((e.clientX - rect.left) / rect.width);
+    const y = quantizeCoord((e.clientY - rect.top) / rect.height);
+    const prev = lastPointerPosRef.current;
+    if (
+      prev &&
+      Math.abs(x - prev.x) < POINTER_MIN_DELTA &&
+      Math.abs(y - prev.y) < POINTER_MIN_DELTA
+    ) {
+      return;
+    }
+    lastPointerSentRef.current = now;
+    lastPointerPosRef.current = { x, y };
     sendCommand({ type: "slides_pointer", x, y });
   };
 
   const handlePointerEnd = () => {
     setPointerActive(false);
+    lastPointerPosRef.current = null;
     sendCommand({ type: "slides_pointer", x: null, y: null });
   };
 
@@ -399,7 +512,7 @@ export function RemoteControlPage() {
           {isConnected && (
             <button
               type="button"
-              onClick={disconnect}
+              onClick={() => disconnect()}
               className="rounded-lg bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-300 transition hover:bg-red-950"
             >
               Exit
@@ -684,14 +797,10 @@ export function RemoteControlPage() {
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setPointerActive(true);
                 const rect = e.currentTarget.getBoundingClientRect();
-                const x = Math.min(
-                  1,
-                  Math.max(0, (e.clientX - rect.left) / rect.width)
-                );
-                const y = Math.min(
-                  1,
-                  Math.max(0, (e.clientY - rect.top) / rect.height)
-                );
+                const x = quantizeCoord((e.clientX - rect.left) / rect.width);
+                const y = quantizeCoord((e.clientY - rect.top) / rect.height);
+                lastPointerSentRef.current = performance.now();
+                lastPointerPosRef.current = { x, y };
                 sendCommand({ type: "slides_pointer", x, y });
               }}
               onPointerMove={handlePointerMove}

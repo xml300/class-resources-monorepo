@@ -1106,7 +1106,7 @@ export interface RemoteEditorState {
 export interface RemoteStateSnapshot {
   type: "state_snapshot";
   pathname: string;
-  title: string;
+  title?: string;
   zoomPercent: number;
   banner: { message: string; tone: "info" | "highlight" | "warning" } | null;
   activeDayNumber: number | null;
@@ -1116,21 +1116,333 @@ export interface RemoteStateSnapshot {
     title: string;
     type: ResourceType;
     isSlides: boolean;
-    url: string | null;
+    url?: string | null;
   }>;
   slides: RemoteSlideState;
   editor: RemoteEditorState;
-  updatedAt: number;
+  updatedAt?: number;
+}
+
+export interface RemoteAgentMessagePatch {
+  mode: "replace" | "upsert";
+  messages: RemoteAgentMessage[];
+}
+
+export interface RemoteEditorAgentPatch {
+  status?: RemoteEditorAgentState["status"];
+  liveType?: boolean;
+  wpm?: number;
+  activeStep?: string | null;
+  error?: string | null;
+  messagesPatch?: RemoteAgentMessagePatch;
+}
+
+export interface RemoteEditorPatch {
+  active?: boolean;
+  projectId?: string | null;
+  projectTitle?: string | null;
+  projects?: Array<{ id: string; title: string }>;
+  files?: string[];
+  activeFile?: string | null;
+  phase?: string;
+  rightTab?: string;
+  ai?: RemoteEditorAiState;
+  agent?: RemoteEditorAgentPatch;
+}
+
+export interface RemoteStatePatch {
+  type: "state_patch";
+  pathname?: string;
+  title?: string;
+  zoomPercent?: number;
+  banner?: RemoteStateSnapshot["banner"];
+  activeDayNumber?: number | null;
+  days?: RemoteStateSnapshot["days"];
+  dayResources?: RemoteStateSnapshot["dayResources"];
+  slides?: Partial<RemoteSlideState>;
+  editor?: RemoteEditorPatch;
+}
+
+export type RemoteHostMessage =
+  | RemoteStateSnapshot
+  | RemoteStatePatch
+  | { type: "room_closed" };
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function diffAgentMessages(
+  prev: RemoteAgentMessage[],
+  next: RemoteAgentMessage[]
+): RemoteAgentMessagePatch | undefined {
+  if (prev === next) return undefined;
+  if (next.length === 0) {
+    return prev.length === 0 ? undefined : { mode: "replace", messages: [] };
+  }
+  if (next.length < prev.length) {
+    return { mode: "replace", messages: next };
+  }
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i].id !== next[i].id) {
+      return { mode: "replace", messages: next };
+    }
+  }
+  const changed: RemoteAgentMessage[] = [];
+  for (let i = 0; i < next.length; i++) {
+    if (i >= prev.length || !jsonEqual(prev[i], next[i])) {
+      changed.push(next[i]);
+    }
+  }
+  if (changed.length === 0) return undefined;
+  return { mode: "upsert", messages: changed };
+}
+
+export function diffRemoteState(
+  prev: RemoteStateSnapshot,
+  next: RemoteStateSnapshot
+): RemoteStatePatch | null {
+  const patch: RemoteStatePatch = { type: "state_patch" };
+  let hasChanges = false;
+
+  if (prev.pathname !== next.pathname) {
+    patch.pathname = next.pathname;
+    hasChanges = true;
+  }
+  if (prev.title !== next.title && next.title !== undefined) {
+    patch.title = next.title;
+    hasChanges = true;
+  }
+  if (prev.zoomPercent !== next.zoomPercent) {
+    patch.zoomPercent = next.zoomPercent;
+    hasChanges = true;
+  }
+  if (!jsonEqual(prev.banner, next.banner)) {
+    patch.banner = next.banner;
+    hasChanges = true;
+  }
+  if (prev.activeDayNumber !== next.activeDayNumber) {
+    patch.activeDayNumber = next.activeDayNumber;
+    hasChanges = true;
+  }
+  if (!jsonEqual(prev.days, next.days)) {
+    patch.days = next.days;
+    hasChanges = true;
+  }
+  if (!jsonEqual(prev.dayResources, next.dayResources)) {
+    patch.dayResources = next.dayResources;
+    hasChanges = true;
+  }
+
+  // Diff slides
+  const slidesPatch: Partial<RemoteSlideState> = {};
+  let slidesChanged = false;
+  (
+    [
+      "active",
+      "presentationId",
+      "title",
+      "currentSlide",
+      "totalSlides",
+      "blackout",
+      "mode",
+    ] as const
+  ).forEach((key) => {
+    if (prev.slides[key] !== next.slides[key]) {
+      (slidesPatch as Record<string, unknown>)[key] = next.slides[key];
+      slidesChanged = true;
+    }
+  });
+  if (slidesChanged) {
+    patch.slides = slidesPatch;
+    hasChanges = true;
+  }
+
+  // Diff editor
+  const editorPatch: RemoteEditorPatch = {};
+  let editorChanged = false;
+  (
+    [
+      "active",
+      "projectId",
+      "projectTitle",
+      "activeFile",
+      "phase",
+      "rightTab",
+    ] as const
+  ).forEach((key) => {
+    if (prev.editor[key] !== next.editor[key]) {
+      (editorPatch as Record<string, unknown>)[key] = next.editor[key];
+      editorChanged = true;
+    }
+  });
+  if (!jsonEqual(prev.editor.projects, next.editor.projects)) {
+    editorPatch.projects = next.editor.projects;
+    editorChanged = true;
+  }
+  if (!jsonEqual(prev.editor.files, next.editor.files)) {
+    editorPatch.files = next.editor.files;
+    editorChanged = true;
+  }
+  if (!jsonEqual(prev.editor.ai, next.editor.ai) && next.editor.ai) {
+    editorPatch.ai = next.editor.ai;
+    editorChanged = true;
+  }
+
+  // Diff editor.agent
+  if (next.editor.agent) {
+    const prevAgent = prev.editor.agent;
+    const nextAgent = next.editor.agent;
+    const agentPatch: RemoteEditorAgentPatch = {};
+    let agentChanged = false;
+
+    if (!prevAgent || prevAgent.status !== nextAgent.status) {
+      agentPatch.status = nextAgent.status;
+      agentChanged = true;
+    }
+    if (!prevAgent || prevAgent.liveType !== nextAgent.liveType) {
+      agentPatch.liveType = nextAgent.liveType;
+      agentChanged = true;
+    }
+    if (!prevAgent || prevAgent.wpm !== nextAgent.wpm) {
+      agentPatch.wpm = nextAgent.wpm;
+      agentChanged = true;
+    }
+    if (!prevAgent || prevAgent.activeStep !== nextAgent.activeStep) {
+      agentPatch.activeStep = nextAgent.activeStep;
+      agentChanged = true;
+    }
+    if (!prevAgent || prevAgent.error !== nextAgent.error) {
+      agentPatch.error = nextAgent.error;
+      agentChanged = true;
+    }
+
+    const msgPatch = diffAgentMessages(
+      prevAgent?.messages ?? [],
+      nextAgent.messages
+    );
+    if (msgPatch) {
+      agentPatch.messagesPatch = msgPatch;
+      agentChanged = true;
+    }
+
+    if (agentChanged) {
+      editorPatch.agent = agentPatch;
+      editorChanged = true;
+    }
+  }
+
+  if (editorChanged) {
+    patch.editor = editorPatch;
+    hasChanges = true;
+  }
+
+  return hasChanges ? patch : null;
+}
+
+export function applyRemoteStatePatch(
+  prev: RemoteStateSnapshot,
+  patch: RemoteStatePatch
+): RemoteStateSnapshot {
+  let nextEditor = prev.editor;
+  if (patch.editor) {
+    let nextAgent = prev.editor.agent;
+    if (patch.editor.agent) {
+      const baseAgent: RemoteEditorAgentState = prev.editor.agent ?? {
+        status: "idle",
+        liveType: true,
+        wpm: 200,
+        activeStep: null,
+        error: null,
+        messages: [],
+      };
+      let nextMessages = baseAgent.messages;
+      const mp = patch.editor.agent.messagesPatch;
+      if (mp) {
+        if (mp.mode === "replace") {
+          nextMessages = mp.messages;
+        } else {
+          const updated = [...baseAgent.messages];
+          const indexById = new Map<string, number>();
+          for (let i = 0; i < updated.length; i++) {
+            indexById.set(updated[i].id, i);
+          }
+          for (const msg of mp.messages) {
+            const idx = indexById.get(msg.id);
+            if (idx !== undefined) {
+              updated[idx] = msg;
+            } else {
+              indexById.set(msg.id, updated.length);
+              updated.push(msg);
+            }
+          }
+          nextMessages = updated;
+        }
+      }
+      nextAgent = {
+        status: patch.editor.agent.status ?? baseAgent.status,
+        liveType: patch.editor.agent.liveType ?? baseAgent.liveType,
+        wpm: patch.editor.agent.wpm ?? baseAgent.wpm,
+        activeStep:
+          patch.editor.agent.activeStep !== undefined
+            ? patch.editor.agent.activeStep
+            : baseAgent.activeStep,
+        error:
+          patch.editor.agent.error !== undefined
+            ? patch.editor.agent.error
+            : baseAgent.error,
+        messages: nextMessages,
+      };
+    }
+
+    const { agent: _agentPatch, ...restEditorPatch } = patch.editor;
+    nextEditor = {
+      ...prev.editor,
+      ...restEditorPatch,
+      ...(nextAgent ? { agent: nextAgent } : {}),
+    };
+  }
+
+  return {
+    ...prev,
+    ...(patch.pathname !== undefined ? { pathname: patch.pathname } : {}),
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.zoomPercent !== undefined
+      ? { zoomPercent: patch.zoomPercent }
+      : {}),
+    ...(patch.banner !== undefined ? { banner: patch.banner } : {}),
+    ...(patch.activeDayNumber !== undefined
+      ? { activeDayNumber: patch.activeDayNumber }
+      : {}),
+    ...(patch.days !== undefined ? { days: patch.days } : {}),
+    ...(patch.dayResources !== undefined
+      ? { dayResources: patch.dayResources }
+      : {}),
+    slides: patch.slides ? { ...prev.slides, ...patch.slides } : prev.slides,
+    editor: nextEditor,
+  };
 }
 
 export const webrtcSignalPayloadSchema = z.object({
   sender: z.enum(["host", "client"]),
   clientId: z.string().min(1).max(100),
   hostToken: z.string().min(1).max(200).optional(),
-  kind: z.enum(["offer", "answer", "ice-candidate", "client-join", "client-leave"]),
+  kind: z.enum([
+    "offer",
+    "answer",
+    "ice-candidate",
+    "ice-candidates",
+    "client-join",
+    "client-leave",
+  ]),
   payload: z.unknown().optional(),
 });
 
 export type WebRtcSignalPayload = z.infer<typeof webrtcSignalPayloadSchema>;
+
 
 
