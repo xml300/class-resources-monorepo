@@ -87,35 +87,48 @@ export function CodeBlock({
 
   return (
     <div
-      className={`group relative overflow-hidden rounded-xl border border-zinc-800/90 bg-[#111216] shadow-xs ${className}`}
+      className={`overflow-hidden rounded-xl border border-zinc-800/90 bg-[#111216] ${className}`}
     >
-      {/* Floating top-right action buttons */}
-      <div className="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#18191f]/90 p-0.5 backdrop-blur-xs">
-        {allowDownload && (
+      {/* Slim header bar so Copy/Download never overlap code lines */}
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#18191f] px-3">
+        <span className="truncate font-mono text-[11px] text-zinc-400">
+          {filename || normalizedLang}
+        </span>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {allowDownload && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              title="Download file"
+              aria-label="Download file"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <Download className="h-3 w-3" />
+              <span className="hidden sm:inline">Download</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={handleDownload}
-            title="Download file"
-            aria-label="Download file"
-            className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+            onClick={() => void handleCopy()}
+            title={copied ? "Copied" : "Copy code"}
+            aria-label={copied ? "Copied" : "Copy code"}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
           >
-            <Download className="h-3.5 w-3.5" />
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span className="text-emerald-400">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>Copy</span>
+              </>
+            )}
           </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          title={copied ? "Copied" : "Copy code"}
-          aria-label={copied ? "Copied" : "Copy code"}
-          className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
-        >
-          {copied ? (
-            <Check className="h-3.5 w-3.5 text-emerald-400" />
-          ) : (
-            <Copy className="h-3.5 w-3.5" />
-          )}
-        </button>
+        </div>
       </div>
 
       {/* Read-only wrapped CodeMirror body */}

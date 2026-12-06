@@ -162,10 +162,10 @@ export function CodeDetailPage() {
                   <Link
                     to={`/code/${item.id}`}
                     onClick={closeSidebar}
-                    className={`flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-sm transition ${
+                    className={`flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
                       isCurrent
-                        ? "border border-emerald-800/60 bg-emerald-950/40 text-emerald-200"
-                        : "text-zinc-300 hover:bg-zinc-800/80 hover:text-emerald-300"
+                        ? "bg-emerald-950/60 text-emerald-200"
+                        : "text-zinc-300 hover:bg-zinc-800/70 hover:text-emerald-300"
                     }`}
                   >
                     {itemIsFolder ? (
@@ -201,6 +201,17 @@ export function CodeDetailPage() {
           </ul>
         )}
       </StudentSidebar>
+
+      {/* Top Back Link */}
+      <div>
+        <Link
+          to={`/?day=${resource.day.dayNumber}`}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-emerald-400"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Day {resource.day.dayNumber} Materials
+        </Link>
+      </div>
 
       {/* Compact Borderless Header Bar */}
       <div className="space-y-2 border-b border-zinc-800/80 pb-4">

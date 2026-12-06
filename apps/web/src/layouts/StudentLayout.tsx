@@ -24,12 +24,14 @@ interface StudentLayoutContextValue {
   portalTarget: HTMLDivElement | null;
   closeSidebar: () => void;
   collapseDesktopSidebar: () => void;
+  registerSidebar: () => () => void;
 }
 
 const StudentLayoutContext = createContext<StudentLayoutContextValue>({
   portalTarget: null,
   closeSidebar: () => {},
   collapseDesktopSidebar: () => {},
+  registerSidebar: () => () => {},
 });
 
 export function useStudentSidebar() {
@@ -47,8 +49,11 @@ export function StudentSidebar({
   badge?: ReactNode;
   children: ReactNode;
 }) {
-  const { portalTarget, closeSidebar, collapseDesktopSidebar } =
+  const { portalTarget, closeSidebar, collapseDesktopSidebar, registerSidebar } =
     useStudentSidebar();
+
+  useEffect(() => registerSidebar(), [registerSidebar]);
+
   if (!portalTarget) return null;
 
   return createPortal(
@@ -91,7 +96,14 @@ export function StudentLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(getInitialCollapsed);
   const [portalTarget, setPortalTarget] = useState<HTMLDivElement | null>(null);
+  const [sidebarCount, setSidebarCount] = useState(0);
 
+  const registerSidebar = useCallback(() => {
+    setSidebarCount((c) => c + 1);
+    return () => setSidebarCount((c) => Math.max(0, c - 1));
+  }, []);
+
+  const hasSidebar = sidebarCount > 0;
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
 
   const setCollapsedPersisted = useCallback((collapsed: boolean) => {
@@ -149,35 +161,42 @@ export function StudentLayout() {
     };
   }, []);
 
+  const hideDesktopSidebar = desktopCollapsed || !hasSidebar;
+
   return (
     <StudentLayoutContext.Provider
-      value={{ portalTarget, closeSidebar, collapseDesktopSidebar }}
+      value={{
+        portalTarget,
+        closeSidebar,
+        collapseDesktopSidebar,
+        registerSidebar,
+      }}
     >
       <div className="relative flex min-h-[calc(100vh-3.5rem)] w-full max-w-full flex-col lg:flex-row">
         {/* Mobile / Tablet Backdrop */}
-        {sidebarOpen && (
+        {sidebarOpen && hasSidebar && (
           <div
             onClick={closeSidebar}
             className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs lg:hidden"
           />
         )}
 
-        {/* Shared Left Sidebar */}
+        {/* Shared Sticky Left Sidebar */}
         <aside
-          aria-hidden={desktopCollapsed ? undefined : false}
-          className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] shrink-0 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950 p-4 transition-all duration-200 ease-out lg:static lg:z-auto lg:max-w-none lg:translate-x-0 lg:bg-zinc-900/40 ${
-            sidebarOpen ? "translate-x-0" : "-translate-x-full"
+          aria-hidden={hideDesktopSidebar ? true : undefined}
+          className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] shrink-0 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950 p-4 transition-all duration-200 ease-out lg:sticky lg:top-14 lg:z-auto lg:h-[calc(100vh-3.5rem)] lg:max-w-none lg:translate-x-0 lg:bg-zinc-900/30 ${
+            sidebarOpen && hasSidebar ? "translate-x-0" : "-translate-x-full"
           } ${
-            desktopCollapsed
+            hideDesktopSidebar
               ? "lg:w-0 lg:overflow-hidden lg:border-r-0 lg:p-0 lg:opacity-0"
-              : "lg:w-72 xl:w-80 lg:opacity-100"
+              : "lg:w-64 xl:w-72 lg:opacity-100"
           }`}
         >
           <div
             ref={setPortalTarget}
-            className={`lg:sticky lg:top-20 ${
-              desktopCollapsed ? "lg:pointer-events-none lg:invisible" : ""
-            }`}
+            className={
+              hideDesktopSidebar ? "lg:pointer-events-none lg:invisible" : ""
+            }
           />
         </aside>
 

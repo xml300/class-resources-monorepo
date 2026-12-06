@@ -252,23 +252,23 @@ export function ChallengeWorkspace({
     : parsed.language;
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+    <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-zinc-800 xl:grid-cols-12">
       {/* LEFT PANE: Prompt, Sample Tests, Solution */}
       {!leftCollapsed && (
-        <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]">
+        <div className="flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/70 xl:col-span-5 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] xl:border-r xl:border-b-0">
           {/* Left Tabs */}
-          <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
-            <div className="flex flex-wrap items-center gap-1">
+          <div className="flex h-9 items-center justify-between gap-1 border-b border-zinc-800 bg-[#18191f] px-2">
+            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setLeftTab("instructions")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition ${
                   leftTab === "instructions"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
+                <BookOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 Instructions
               </button>
 
@@ -276,14 +276,14 @@ export function ChallengeWorkspace({
                 <button
                   type="button"
                   onClick={() => setLeftTab("tests")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition ${
                     leftTab === "tests"
                       ? "bg-zinc-800 text-zinc-100"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
-                  Sample Tests
+                  <FlaskConical className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  Tests
                 </button>
               )}
 
@@ -291,13 +291,13 @@ export function ChallengeWorkspace({
                 <button
                   type="button"
                   onClick={() => setLeftTab("solution")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition ${
                     leftTab === "solution"
                       ? "bg-zinc-800 text-zinc-100"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-purple-400" />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-purple-400" />
                   Solution
                 </button>
               )}
@@ -308,7 +308,7 @@ export function ChallengeWorkspace({
               onClick={() => setLeftCollapsed(true)}
               title="Collapse instructions pane"
               aria-label="Collapse instructions pane"
-              className="hidden rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 xl:inline-flex"
+              className="hidden shrink-0 rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 xl:inline-flex"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -375,7 +375,7 @@ export function ChallengeWorkspace({
 
       {/* RIGHT PANE: VS Code File Tabs + CodeMirror Editor + Runner Toolbar + Output */}
       <div
-        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
+        className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
           leftCollapsed ? "xl:col-span-12" : "xl:col-span-7"
         }`}
       >
@@ -664,7 +664,7 @@ export function ChallengeWorkspace({
                     <span className="text-emerald-300">Attempt</span>
                   </>
                 ) : null}{" "}
-                (or press <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-300">Ctrl/Cmd + Enter</kbd>) to execute in full Node.js.
+                (or press <kbd className="mx-0.5 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-300">Ctrl/Cmd + Enter</kbd>) to execute in full Node.js.
               </p>
             ) : outputView === "results" && hasTests && result.mode !== "run" ? (
               <div className="space-y-2">

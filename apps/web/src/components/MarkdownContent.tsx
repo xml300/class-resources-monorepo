@@ -181,11 +181,20 @@ export function MarkdownContent({ content }: { content: string }) {
             <tbody className="divide-y divide-zinc-800/70 bg-zinc-900/40 text-zinc-300">
               {rows.map((row, rIdx) => (
                 <tr key={rIdx} className="hover:bg-zinc-900/80">
-                  {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="px-3.5 py-2.5 align-top">
-                      {renderInline(row[cIdx] ?? "")}
-                    </td>
-                  ))}
+                  {headers.map((_, cIdx) => {
+                    const cellText = row[cIdx] ?? "";
+                    const keepNoWrap = cIdx === 0 && cellText.length <= 22;
+                    return (
+                      <td
+                        key={cIdx}
+                        className={`px-3.5 py-2.5 align-top ${
+                          keepNoWrap ? "whitespace-nowrap" : ""
+                        }`}
+                      >
+                        {renderInline(cellText)}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>

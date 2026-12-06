@@ -247,7 +247,7 @@ export function ProjectDetailPage() {
               </div>
             </div>
 
-            <ul className="space-y-2">
+            <ul className="space-y-1">
               {project.milestones.map((m) => {
                 const checked = completedIds.includes(m.id);
                 return (
@@ -255,10 +255,10 @@ export function ProjectDetailPage() {
                     <button
                       type="button"
                       onClick={() => toggleMilestone(m.id)}
-                      className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                      className={`flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition ${
                         checked
-                          ? "border-emerald-800/60 bg-emerald-950/30"
-                          : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-700"
+                          ? "bg-emerald-950/30"
+                          : "hover:bg-zinc-800/60"
                       }`}
                     >
                       {checked ? (
@@ -290,6 +290,18 @@ export function ProjectDetailPage() {
           </div>
         )}
       </StudentSidebar>
+
+      {project.day && (
+        <div>
+          <Link
+            to={`/?day=${project.day.dayNumber}`}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-emerald-400"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Day {project.day.dayNumber} Materials
+          </Link>
+        </div>
+      )}
 
       {/* Compact Borderless Project Header */}
       <div className="space-y-2 border-b border-zinc-800/80 pb-4">

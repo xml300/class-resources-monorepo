@@ -35,6 +35,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 interface GoogleSlidesViewerProps {
   url: string;
   title?: string;
+  hideTitle?: boolean;
   onLoadUrl?: (url: string, title?: string) => void;
   className?: string;
 }
@@ -42,6 +43,7 @@ interface GoogleSlidesViewerProps {
 export function GoogleSlidesViewer({
   url,
   title = "Google Slides",
+  hideTitle = false,
   onLoadUrl,
   className = "",
 }: GoogleSlidesViewerProps) {
@@ -103,6 +105,8 @@ export function GoogleSlidesViewer({
       try {
         setLoading(true);
         setError(null);
+        setTotalSlides(0);
+        setCurrentSlide(1);
         const pdfUrl = `/api/slides/${encodeURIComponent(presentationId)}/pdf${
           reloadNonce > 0 ? `?refresh=1&t=${reloadNonce}` : ""
         }`;
@@ -369,15 +373,19 @@ export function GoogleSlidesViewer({
 
   return (
     <div
-      className={`overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-xl ${className}`}
+      className={`overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 ${className}`}
     >
       {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3 py-2 sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3 py-1.5 sm:px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <Presentation className="h-4 w-4 shrink-0 text-amber-400" />
-          <span className="truncate text-xs font-semibold text-zinc-200 sm:text-sm">
-            {title}
-          </span>
+          {!hideTitle && (
+            <>
+              <Presentation className="h-4 w-4 shrink-0 text-amber-400" />
+              <span className="truncate text-xs font-semibold text-zinc-200 sm:text-sm">
+                {title}
+              </span>
+            </>
+          )}
           {mode === "pdf" && totalSlides > 0 && (
             <span className="shrink-0 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-300">
               {currentSlide} / {totalSlides}
@@ -391,7 +399,7 @@ export function GoogleSlidesViewer({
             <button
               type="button"
               onClick={() => setMode("pdf")}
-              className={`rounded-md px-2 py-1 font-medium transition ${
+              className={`rounded-md px-2 py-0.5 font-medium transition ${
                 mode === "pdf"
                   ? "bg-emerald-700 text-white"
                   : "text-zinc-400 hover:text-zinc-200"
@@ -403,7 +411,7 @@ export function GoogleSlidesViewer({
             <button
               type="button"
               onClick={() => setMode("embed")}
-              className={`rounded-md px-2 py-1 font-medium transition ${
+              className={`rounded-md px-2 py-0.5 font-medium transition ${
                 mode === "embed"
                   ? "bg-emerald-700 text-white"
                   : "text-zinc-400 hover:text-zinc-200"
@@ -492,12 +500,12 @@ export function GoogleSlidesViewer({
       {/* Slide Stage */}
       <div
         ref={stageRef}
-        className="relative flex min-h-[340px] w-full items-center justify-center bg-black select-none sm:min-h-[480px]"
+        className="relative flex aspect-video max-h-[62vh] w-full items-center justify-center bg-black select-none"
       >
         {mode === "pdf" ? (
           <>
             {loading ? (
-              <div className="flex flex-col items-center gap-3 py-16 text-zinc-400">
+              <div className="flex flex-col items-center gap-3 py-12 text-zinc-400">
                 <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
                 <span className="text-xs">
                   Loading Google Slides deck...
@@ -527,11 +535,11 @@ export function GoogleSlidesViewer({
                 </div>
               </div>
             ) : (
-              <div className="relative flex w-full items-center justify-center">
+              <div className="relative flex h-full w-full items-center justify-center">
                 <canvas
                   ref={canvasRef}
                   onClick={goNext}
-                  className="max-h-[75vh] max-w-full cursor-pointer object-contain shadow-2xl"
+                  className="max-h-full max-w-full cursor-pointer object-contain"
                 />
                 {rendering && (
                   <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-zinc-950/80 px-2.5 py-1 text-[11px] text-zinc-400">

@@ -108,11 +108,15 @@ export function DaysProvider({ children }: { children: ReactNode }) {
       setSelectedDayNumber(dayNumber);
       writeStoredDayNumber(dayNumber);
 
-      if (location.pathname === "/") {
+      if (location.pathname === "/" || location.pathname === "/slides") {
         setSearchParams(
           (prev) => {
             const next = new URLSearchParams(prev);
             next.set("day", String(dayNumber));
+            if (location.pathname === "/slides") {
+              next.delete("url");
+              next.delete("title");
+            }
             return next;
           },
           { replace: false }

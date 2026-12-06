@@ -453,6 +453,17 @@ export function ExerciseDetailPage() {
         )}
       </StudentSidebar>
 
+      {/* Top Back Link */}
+      <div>
+        <Link
+          to={`/?day=${exercise.day.dayNumber}`}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-emerald-400"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Day {exercise.day.dayNumber} Materials
+        </Link>
+      </div>
+
       {/* Compact Borderless Header Bar */}
       <div className="space-y-2 border-b border-zinc-800/80 pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -556,7 +567,7 @@ export function ExerciseDetailPage() {
           </div>
         </div>
 
-        {exercise.description && (
+        {!activeSection && exercise.description && (
           <p className="max-w-3xl text-xs leading-relaxed text-zinc-400 sm:text-sm">
             {exercise.description}
           </p>
@@ -568,10 +579,12 @@ export function ExerciseDetailPage() {
         {markdownBody && activeSection ? (
           <div key={activeSection.id} className={slideAnimationClass}>
             {activeSection.isOverview ? (
-              <div className="space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8">
-                <MarkdownContent content={activeSection.content} />
+              <div className="mx-auto max-w-3xl space-y-6 pb-6">
+                <MarkdownContent
+                  content={activeSection.content.replace(/^\s*#\s+[^\n]+\n+/, "")}
+                />
                 {nextSection && (
-                  <div className="flex justify-end border-t border-zinc-800 pt-4">
+                  <div className="flex justify-end border-t border-zinc-800/80 pt-4">
                     <button
                       type="button"
                       onClick={() => goToSlide(activeSlideIndex + 1)}

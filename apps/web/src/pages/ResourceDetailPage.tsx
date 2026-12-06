@@ -71,6 +71,34 @@ function extractTocHeadings(markdown: string): { id: string; text: string; level
   return headings;
 }
 
+function isNoisyOrDuplicateDescription(
+  description: string | null | undefined,
+  markdown: string
+): boolean {
+  if (!description) return true;
+  const trimmed = description.trim();
+  if (!trimmed) return true;
+  // Raw code/env snippet auto-extracted as description
+  if (
+    /^(const |let |var |import |export |function |class |SELECT |CREATE |[A-Z0-9_]+=)/i.test(
+      trimmed
+    ) ||
+    trimmed.includes("=>") ||
+    trimmed.includes("// ")
+  ) {
+    return true;
+  }
+  // Repeats the opening text of the markdown body
+  if (markdown) {
+    const cleanDesc = normalizeTitle(trimmed).slice(0, 60);
+    const cleanBody = normalizeTitle(markdown.slice(0, 400));
+    if (cleanDesc.length >= 20 && cleanBody.includes(cleanDesc)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function ResourceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { closeSidebar } = useStudentSidebar();
@@ -174,25 +202,27 @@ export function ResourceDetailPage() {
   }
 
   const isSlides = isGoogleSlidesUrl(resource.url);
+  const showDescription = !isNoisyOrDuplicateDescription(
+    resource.description,
+    displayMarkdown
+  );
 
   return (
-    <div className={isSlides ? "space-y-5" : "mx-auto max-w-3xl space-y-6"}>
-      <StudentSidebar
-        icon={<BookOpen className="h-4 w-4 text-emerald-400" />}
-        title="Contents"
-        badge={
-          tocHeadings.length > 0 ? (
+    <div
+      className={
+        isSlides ? "mx-auto max-w-5xl space-y-4" : "mx-auto max-w-3xl space-y-6"
+      }
+    >
+      {!isSlides && tocHeadings.length > 0 && (
+        <StudentSidebar
+          icon={<BookOpen className="h-4 w-4 text-emerald-400" />}
+          title="Contents"
+          badge={
             <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs font-medium text-zinc-300">
               {tocHeadings.length}
             </span>
-          ) : undefined
-        }
-      >
-        {tocHeadings.length === 0 ? (
-          <p className="text-xs text-zinc-500 italic">
-            No section headings in this document.
-          </p>
-        ) : (
+          }
+        >
           <ul className="space-y-1">
             {tocHeadings.map((h, idx) => (
               <li key={`${h.id}-${idx}`}>
@@ -208,8 +238,8 @@ export function ResourceDetailPage() {
               </li>
             ))}
           </ul>
-        )}
-      </StudentSidebar>
+        </StudentSidebar>
+      )}
 
       {/* Top Back Link + Quiet Inline Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -221,8 +251,8 @@ export function ResourceDetailPage() {
           Day {resource.day.dayNumber} Materials
         </Link>
 
-        <div className="flex items-center gap-2">
-          {!isSlides && (
+        {!isSlides && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => void handleRefresh()}
@@ -234,28 +264,28 @@ export function ResourceDetailPage() {
               />
               Refresh
             </button>
-          )}
-          {resource.url && (
-            <a
-              href={resource.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-emerald-300"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {isSlides ? "Google Slides" : "Source"}
-            </a>
-          )}
-        </div>
+            {resource.url && (
+              <a
+                href={resource.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-emerald-300"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Source
+              </a>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Borderless Editorial Header */}
-      <header className="space-y-2 border-b border-zinc-800/80 pb-5">
+      <header className="space-y-2 border-b border-zinc-800/80 pb-4">
         <ResourceBadge type={resource.type} />
         <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
           {resource.title}
         </h1>
-        {resource.description && (
+        {showDescription && (
           <p className="text-sm leading-relaxed text-zinc-400">
             {resource.description}
           </p>
@@ -264,7 +294,11 @@ export function ResourceDetailPage() {
 
       {/* Google Slides Deck Renderer */}
       {resource.url && isSlides && (
-        <GoogleSlidesViewer url={resource.url} title={resource.title} />
+        <GoogleSlidesViewer
+          url={resource.url}
+          title={resource.title}
+          hideTitle
+        />
       )}
 
       {/* Document Body (Directly on Canvas) */}

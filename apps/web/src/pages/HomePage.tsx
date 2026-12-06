@@ -53,6 +53,19 @@ function isMarkdownUrl(url: string | null): boolean {
   return clean.endsWith(".md") || clean.endsWith(".markdown");
 }
 
+function isRawCodeDescription(desc: string | null | undefined): boolean {
+  if (!desc) return true;
+  const trimmed = desc.trim();
+  if (!trimmed) return true;
+  return (
+    /^(const |let |var |import |export |function |class |SELECT |CREATE |[A-Z0-9_]+=)/i.test(
+      trimmed
+    ) ||
+    trimmed.includes("=>") ||
+    trimmed.includes("// ")
+  );
+}
+
 function getCompletedCount(storageKey: string): number {
   try {
     const raw = localStorage.getItem(storageKey);
@@ -620,11 +633,12 @@ export function HomePage() {
                                   {resource.title}
                                 </h3>
                               </div>
-                              {resource.description && (
-                                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400 sm:text-sm">
-                                  {resource.description}
-                                </p>
-                              )}
+                              {resource.description &&
+                                !isRawCodeDescription(resource.description) && (
+                                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400 sm:text-sm">
+                                    {resource.description}
+                                  </p>
+                                )}
                             </div>
                             {!hasMarkdown && !isSlidesDeck ? (
                               <ExternalLink className="mt-1 h-4 w-4 shrink-0 text-zinc-600 transition group-hover:text-emerald-400" />

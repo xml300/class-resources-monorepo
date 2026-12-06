@@ -35,15 +35,18 @@ export function SlidesPage() {
     setSearchParams({ url: trimmed, title: deckTitle }, { replace: true });
   };
 
-  // Auto-load the active day's first slide deck when no URL param was provided
+  // Auto-load the active day's first slide deck when day changes and no explicit URL param is set
   useEffect(() => {
-    if (activeDeck || initialUrl) return;
+    if (initialUrl) return;
     const first = daySlideResources[0];
     if (first?.url) {
       setInputUrl(first.url);
       setActiveDeck({ url: first.url, title: first.title });
+    } else {
+      setInputUrl("");
+      setActiveDeck(null);
     }
-  }, [activeDeck, initialUrl, daySlideResources]);
+  }, [activeDay?.id, initialUrl, daySlideResources]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -51,9 +54,9 @@ export function SlidesPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 px-4 py-5 sm:px-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
+    <div className="mx-auto max-w-5xl space-y-3 px-4 py-4 sm:px-6">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-base font-semibold tracking-tight text-zinc-100">
           Google Slides
         </h1>
 
@@ -83,7 +86,7 @@ export function SlidesPage() {
 
       {/* Active Day Slide Shortcuts */}
       {daySlideResources.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 pb-3">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-xs text-zinc-500">
             Day {activeDay?.dayNumber}:
           </span>
@@ -92,7 +95,7 @@ export function SlidesPage() {
               key={res.id}
               type="button"
               onClick={() => res.url && loadDeck(res.url, res.title)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              className={`rounded-md px-2.5 py-1 text-left text-xs font-medium transition ${
                 activeDeck?.url === res.url
                   ? "bg-emerald-950/80 text-emerald-300"
                   : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
@@ -109,6 +112,7 @@ export function SlidesPage() {
         <GoogleSlidesViewer
           url={activeDeck.url}
           title={activeDeck.title}
+          hideTitle={daySlideResources.length > 0}
           onLoadUrl={loadDeck}
         />
       ) : (

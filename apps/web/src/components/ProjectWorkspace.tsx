@@ -1226,53 +1226,64 @@ export function ProjectWorkspace({
       );
     });
 
+  const hasBrief = Boolean(
+    project.id !== "sandbox-starter" &&
+      project.instructions &&
+      project.instructions.trim().length > 0 &&
+      !project.instructions.includes("Use this full-screen editor to create files")
+  );
+
   return (
     <div
       className={`grid grid-cols-1 xl:grid-cols-12 ${
         fullHeight
-          ? "flex-1"
+          ? "min-h-0 flex-1"
           : "overflow-hidden rounded-xl border border-zinc-800"
       }`}
     >
       {/* LEFT PANE: Brief + File Explorer */}
       {!leftCollapsed && (
         <div
-          className={`flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/90 xl:col-span-3 xl:min-h-[600px] xl:border-r xl:border-b-0 ${
-            fullHeight ? "xl:h-[calc(100vh-6.25rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+          className={`flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/90 xl:border-r xl:border-b-0 ${
+            fullHeight
+              ? "xl:col-span-3 xl:h-full"
+              : "xl:col-span-4 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]"
           }`}
         >
-          <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
-            <div className="flex items-center gap-1">
+          <div className="flex h-9 items-center justify-between gap-1 border-b border-zinc-800 bg-[#18191f] px-2">
+            <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
               <button
                 type="button"
                 onClick={() => setLeftTab("explorer")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
                   leftTab === "explorer"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                Explorer
-                <span className="text-[11px] text-zinc-500">
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>Explorer</span>
+                <span className="text-[10px] text-zinc-500">
                   {workspace.files.length}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setLeftTab("brief")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                  leftTab === "brief"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
-                Brief
-              </button>
+              {hasBrief && (
+                <button
+                  type="button"
+                  onClick={() => setLeftTab("brief")}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                    leftTab === "brief"
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Brief</span>
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5">
               {leftTab === "explorer" && (
                 <>
                   <button
@@ -1443,10 +1454,16 @@ export function ProjectWorkspace({
 
       {/* RIGHT PANE: Multi-Tab VS Code Editor + Command Runner + Output */}
       <div
-        className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] xl:min-h-[600px] ${
-          fullHeight ? "min-h-[calc(100vh-6.25rem)] xl:h-[calc(100vh-6.25rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+        className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] ${
+          fullHeight
+            ? "min-h-[calc(100dvh-6.25rem)] xl:h-full xl:min-h-0"
+            : "xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]"
         } ${
-          leftCollapsed ? "xl:col-span-12" : "xl:col-span-9"
+          leftCollapsed
+            ? "xl:col-span-12"
+            : fullHeight
+              ? "xl:col-span-9"
+              : "xl:col-span-8"
         }`}
       >
         {/* VS Code Multi-Tab Strip */}
@@ -1697,7 +1714,7 @@ export function ProjectWorkspace({
                   value={commandInput}
                   onChange={(e) => setCommandInput(e.target.value)}
                   disabled={runningCommand || !wcSupport.supported}
-                  placeholder="Run command (e.g. npm install express, node index.js, npm test)..."
+                  placeholder="Run command (e.g. node index.js)..."
                   className="min-w-0 flex-1 bg-transparent font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none disabled:opacity-50"
                 />
                 <button
