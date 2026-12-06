@@ -457,7 +457,9 @@ export function ProjectWorkspace({
     readStoredWorkspace(project)
   );
   const [leftTab, setLeftTab] = useState<"brief" | "explorer">("explorer");
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 1280
+  );
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(
     {}
   );
@@ -1225,12 +1227,18 @@ export function ProjectWorkspace({
     });
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+    <div
+      className={`grid grid-cols-1 xl:grid-cols-12 ${
+        fullHeight
+          ? "flex-1"
+          : "overflow-hidden rounded-xl border border-zinc-800"
+      }`}
+    >
       {/* LEFT PANE: Brief + File Explorer */}
       {!leftCollapsed && (
         <div
-          className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/80 xl:col-span-4 xl:min-h-[600px] ${
-            fullHeight ? "xl:h-[calc(100vh-8.5rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+          className={`flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/90 xl:col-span-3 xl:min-h-[600px] xl:border-r xl:border-b-0 ${
+            fullHeight ? "xl:h-[calc(100vh-6.25rem)]" : "xl:h-[calc(100vh-11.5rem)]"
           }`}
         >
           <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
@@ -1435,10 +1443,10 @@ export function ProjectWorkspace({
 
       {/* RIGHT PANE: Multi-Tab VS Code Editor + Command Runner + Output */}
       <div
-        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:min-h-[600px] ${
-          fullHeight ? "xl:h-[calc(100vh-8.5rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+        className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] xl:min-h-[600px] ${
+          fullHeight ? "min-h-[calc(100vh-6.25rem)] xl:h-[calc(100vh-6.25rem)]" : "xl:h-[calc(100vh-11.5rem)]"
         } ${
-          leftCollapsed ? "xl:col-span-12" : "xl:col-span-8"
+          leftCollapsed ? "xl:col-span-12" : "xl:col-span-9"
         }`}
       >
         {/* VS Code Multi-Tab Strip */}

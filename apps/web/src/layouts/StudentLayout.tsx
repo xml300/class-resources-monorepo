@@ -8,7 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Outlet } from "react-router-dom";
-import { PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { PanelLeftClose, X } from "lucide-react";
 
 const SIDEBAR_COLLAPSED_KEY = "student-sidebar-collapsed";
 
@@ -153,7 +153,7 @@ export function StudentLayout() {
     <StudentLayoutContext.Provider
       value={{ portalTarget, closeSidebar, collapseDesktopSidebar }}
     >
-      <div className="relative flex min-h-[calc(100vh-4rem)] w-full max-w-full flex-col lg:flex-row">
+      <div className="relative flex min-h-[calc(100vh-3.5rem)] w-full max-w-full flex-col lg:flex-row">
         {/* Mobile / Tablet Backdrop */}
         {sidebarOpen && (
           <div
@@ -182,37 +182,8 @@ export function StudentLayout() {
         </aside>
 
         {/* Shared Fluid Main Content */}
-        <div className="min-w-0 max-w-full flex-1 px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
-          <div className="w-full space-y-6">
-            <div
-              className={`flex flex-wrap items-center gap-2.5 ${
-                desktopCollapsed ? "" : "lg:hidden"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 lg:hidden"
-              >
-                <PanelLeftOpen className="h-4 w-4 text-emerald-400" />
-                Contents
-              </button>
-
-              {desktopCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => setCollapsedPersisted(false)}
-                  title="Expand sidebar"
-                  className="hidden items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700/70 hover:bg-zinc-800 hover:text-emerald-300 lg:inline-flex"
-                >
-                  <PanelLeftOpen className="h-4 w-4 text-emerald-400" />
-                  Contents
-                </button>
-              )}
-            </div>
-
-            <Outlet />
-          </div>
+        <div className="min-w-0 max-w-full flex-1 px-4 py-5 sm:px-6 lg:px-8 xl:px-10">
+          <Outlet />
         </div>
       </div>
     </StudentLayoutContext.Provider>

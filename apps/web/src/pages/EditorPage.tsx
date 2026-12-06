@@ -5,10 +5,9 @@ import {
   Code2,
   Copy,
   FolderInput,
-  FolderKanban,
+  MoreHorizontal,
   Pencil,
   Plus,
-  Radio,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,13 +28,11 @@ import {
 } from "../lib/editorProjects";
 import { scanFileListFolder } from "../lib/folderUpload";
 import { api } from "../lib/api";
-import { useWebRtcHost } from "../context/WebRtcHostContext";
 
 export function EditorPage() {
   const { projectId } = useParams<{ projectId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { status, connectedClients, setPanelOpen } = useWebRtcHost();
 
   const [projects, setProjects] = useState<EditorProjectRecord[]>(() =>
     listEditorProjects()
@@ -60,8 +57,21 @@ export function EditorPage() {
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [menuOpen]);
 
   // Sync URL param changes
   useEffect(() => {
@@ -133,12 +143,14 @@ export function EditorPage() {
   };
 
   const handleDuplicate = () => {
+    setMenuOpen(false);
     const { projects: next, created } = duplicateEditorProject(activeRecord.id);
     setProjects(next);
     if (created) selectProject(created.id);
   };
 
   const handleDelete = () => {
+    setMenuOpen(false);
     if (
       !window.confirm(
         `Delete project "${activeRecord.title}" and its local workspace files?`
@@ -187,6 +199,7 @@ export function EditorPage() {
   };
 
   const openCoursePicker = async () => {
+    setMenuOpen(false);
     setShowCourseModal(true);
     setCourseLoading(true);
     try {
@@ -207,17 +220,10 @@ export function EditorPage() {
   };
 
   return (
-    <div className="flex min-h-[calc(100vh-4rem)] flex-col gap-3 px-3 py-3 sm:px-5">
-      {/* Top Workbench Project Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-emerald-400">
-            <FolderKanban className="h-4 w-4 shrink-0" />
-            <span className="hidden text-xs font-semibold tracking-wide uppercase sm:inline">
-              Editor
-            </span>
-          </div>
-
+    <div className="flex min-h-[calc(100vh-3.5rem)] flex-col bg-[#111216]">
+      {/* Flat Single-Row Project Strip */}
+      <div className="flex h-11 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3">
+        <div className="flex min-w-0 items-center gap-2">
           {renaming ? (
             <form onSubmit={handleCommitRename} className="flex items-center gap-1">
               <input
@@ -226,7 +232,7 @@ export function EditorPage() {
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
                 onBlur={() => setRenaming(false)}
-                className="w-44 rounded-lg border border-emerald-600 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-100 focus:outline-none sm:w-56"
+                className="w-44 rounded-md border border-emerald-600 bg-zinc-900 px-2 py-1 text-xs font-medium text-zinc-100 focus:outline-none sm:w-56"
               />
             </form>
           ) : (
@@ -234,74 +240,92 @@ export function EditorPage() {
               aria-label="Select editor project"
               value={activeRecord.id}
               onChange={(e) => selectProject(e.target.value)}
-              className="max-w-[13rem] cursor-pointer truncate rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 focus:border-emerald-600 focus:outline-none sm:max-w-[18rem]"
+              className="max-w-[12rem] cursor-pointer truncate rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-800 focus:outline-none sm:max-w-[18rem]"
             >
               {projects.map((p) => (
-                <option key={p.id} value={p.id}>
+                <option key={p.id} value={p.id} className="bg-zinc-900">
                   {p.title}
                 </option>
               ))}
             </select>
           )}
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setRenameDraft(activeRecord.title);
-                setRenaming(true);
-              }}
-              title="Rename project"
-              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleDuplicate}
-              title="Duplicate project"
-              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              title="Delete project"
-              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-red-900 hover:text-red-300"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setShowNewModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-700 px-2.5 text-xs font-medium text-white transition hover:bg-emerald-600"
           >
             <Plus className="h-3.5 w-3.5" />
-            New Project
+            <span>New</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void openCoursePicker()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
-          >
-            <BookOpen className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden sm:inline">Course Projects</span>
-          </button>
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label="Project actions"
+              title="Project actions"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => folderInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
-          >
-            <FolderInput className="h-3.5 w-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Import Folder</span>
-          </button>
+            {menuOpen && (
+              <div className="absolute right-0 z-40 mt-1.5 w-48 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 py-1 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setRenameDraft(activeRecord.title);
+                    setRenaming(true);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-900"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-zinc-400" />
+                  Rename project
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDuplicate}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-900"
+                >
+                  <Copy className="h-3.5 w-3.5 text-zinc-400" />
+                  Duplicate project
+                </button>
+                <div className="my-1 border-t border-zinc-800/80" />
+                <button
+                  type="button"
+                  onClick={() => void openCoursePicker()}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-900"
+                >
+                  <BookOpen className="h-3.5 w-3.5 text-sky-400" />
+                  Course Projects
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    folderInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-900"
+                >
+                  <FolderInput className="h-3.5 w-3.5 text-amber-400" />
+                  Import Folder
+                </button>
+                <div className="my-1 border-t border-zinc-800/80" />
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-400 transition hover:bg-red-950/40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete project
+                </button>
+              </div>
+            )}
+          </div>
 
           <input
             ref={folderInputRef}
@@ -314,28 +338,11 @@ export function EditorPage() {
               e.target.value = "";
             }}
           />
-
-          <button
-            type="button"
-            onClick={() => setPanelOpen(true)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              status === "hosting"
-                ? "border-emerald-700/70 bg-emerald-950/70 text-emerald-300"
-                : "border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700"
-            }`}
-          >
-            <Radio className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">
-              {status === "hosting"
-                ? `Remote (${connectedClients})`
-                : "Remote"}
-            </span>
-          </button>
         </div>
       </div>
 
       {importStatus && (
-        <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200">
+        <div className="border-b border-emerald-800/70 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-200">
           {importStatus}
         </div>
       )}

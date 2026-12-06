@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BookOpen,
   ExternalLink,
-  FileText,
   RefreshCw,
 } from "lucide-react";
 import { isGoogleSlidesUrl, type ResourceWithDayDTO } from "@repo/shared";
@@ -19,6 +18,26 @@ function isMarkdownUrl(url: string | null): boolean {
   if (!url) return false;
   const clean = url.split("?")[0].split("#")[0].toLowerCase();
   return clean.endsWith(".md") || clean.endsWith(".markdown");
+}
+
+function normalizeTitle(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[`*_~#]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripDuplicateLeadingH1(markdown: string, title: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const firstNonEmptyIdx = lines.findIndex((line) => line.trim().length > 0);
+  if (firstNonEmptyIdx === -1) return markdown;
+  const match = /^#\s+(.+)$/.exec(lines[firstNonEmptyIdx].trim());
+  if (!match) return markdown;
+  if (normalizeTitle(match[1]) === normalizeTitle(title)) {
+    return lines.slice(firstNonEmptyIdx + 1).join("\n").replace(/^\s+/, "");
+  }
+  return markdown;
 }
 
 function slugifyHeading(text: string): string {
@@ -117,9 +136,16 @@ export function ResourceDetailPage() {
   };
 
   const markdownBody = resource?.content ?? fetchedMarkdown ?? "";
+  const displayMarkdown = useMemo(
+    () =>
+      markdownBody && resource
+        ? stripDuplicateLeadingH1(markdownBody, resource.title)
+        : markdownBody,
+    [markdownBody, resource]
+  );
   const tocHeadings = useMemo(
-    () => (markdownBody ? extractTocHeadings(markdownBody) : []),
-    [markdownBody]
+    () => (displayMarkdown ? extractTocHeadings(displayMarkdown) : []),
+    [displayMarkdown]
   );
 
   if (loading) {
@@ -132,7 +158,7 @@ export function ResourceDetailPage() {
 
   if (error || !resource) {
     return (
-      <div>
+      <div className="mx-auto max-w-3xl">
         <Link
           to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
@@ -147,8 +173,10 @@ export function ResourceDetailPage() {
     );
   }
 
+  const isSlides = isGoogleSlidesUrl(resource.url);
+
   return (
-    <div className="space-y-6">
+    <div className={isSlides ? "space-y-5" : "mx-auto max-w-3xl space-y-6"}>
       <StudentSidebar
         icon={<BookOpen className="h-4 w-4 text-emerald-400" />}
         title="Contents"
@@ -183,50 +211,23 @@ export function ResourceDetailPage() {
         )}
       </StudentSidebar>
 
+      {/* Top Back Link + Quiet Inline Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           to={`/?day=${resource.day.dayNumber}`}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-400 transition hover:text-emerald-400"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-emerald-400"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Day {resource.day.dayNumber} Materials
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Day {resource.day.dayNumber} Materials
         </Link>
-      </div>
 
-      {/* Metadata Header */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 sm:p-8">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <ResourceBadge type={resource.type} />
-          {!isGoogleSlidesUrl(resource.url) && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-xs font-medium text-zinc-300">
-              <FileText className="h-3 w-3 text-emerald-400" />
-              Markdown
-            </span>
-          )}
-          <Link
-            to={`/?day=${resource.day.dayNumber}`}
-            className="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-0.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:text-emerald-300"
-          >
-            Day {resource.day.dayNumber}: {resource.day.title}
-          </Link>
-        </div>
-
-        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
-          {resource.title}
-        </h1>
-        {resource.description && (
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-zinc-300">
-            {resource.description}
-          </p>
-        )}
-
-        <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-4">
-          {!isGoogleSlidesUrl(resource.url) && (
+        <div className="flex items-center gap-2">
+          {!isSlides && (
             <button
               type="button"
               onClick={() => void handleRefresh()}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:bg-emerald-950/60 hover:text-emerald-200 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-200 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
@@ -239,27 +240,38 @@ export function ResourceDetailPage() {
               href={resource.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-emerald-300"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              {isGoogleSlidesUrl(resource.url)
-                ? "Open in Google Slides"
-                : "Open Source Document"}
+              {isSlides ? "Google Slides" : "Source"}
             </a>
           )}
         </div>
       </div>
 
+      {/* Borderless Editorial Header */}
+      <header className="space-y-2 border-b border-zinc-800/80 pb-5">
+        <ResourceBadge type={resource.type} />
+        <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
+          {resource.title}
+        </h1>
+        {resource.description && (
+          <p className="text-sm leading-relaxed text-zinc-400">
+            {resource.description}
+          </p>
+        )}
+      </header>
+
       {/* Google Slides Deck Renderer */}
-      {resource.url && isGoogleSlidesUrl(resource.url) && (
+      {resource.url && isSlides && (
         <GoogleSlidesViewer url={resource.url} title={resource.title} />
       )}
 
-      {/* Document Body */}
-      {(markdownBody || !isGoogleSlidesUrl(resource.url)) && (
-        <article className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 sm:p-8">
-          {markdownBody ? (
-            <MarkdownContent content={markdownBody} />
+      {/* Document Body (Directly on Canvas) */}
+      {(displayMarkdown || !isSlides) && (
+        <article className="pb-8">
+          {displayMarkdown ? (
+            <MarkdownContent content={displayMarkdown} />
           ) : (
             <p className="text-sm text-zinc-500 italic">
               No markdown content available.{" "}
