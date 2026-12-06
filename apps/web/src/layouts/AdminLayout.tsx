@@ -66,7 +66,15 @@ export function AdminLayout() {
         })}
       </div>
 
-      <div className="border-t border-zinc-800/80 pt-3">
+      <div className="space-y-1 border-t border-zinc-800/80 pt-3">
+        <Link
+          to="/editor"
+          onClick={() => setMobileOpen(false)}
+          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium text-zinc-400 transition hover:bg-zinc-800/70 hover:text-emerald-300"
+        >
+          <span>Open Editor</span>
+          <ExternalLink className="h-3.5 w-3.5" />
+        </Link>
         <Link
           to="/"
           onClick={() => setMobileOpen(false)}

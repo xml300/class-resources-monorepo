@@ -59,28 +59,30 @@ export function Navbar() {
           </Link>
 
           {!isAdminRoute && !isRemoteRoute && (
-            <nav className="hidden items-center gap-1 md:flex">
+            <nav className="flex items-center gap-1">
               <Link
                 to="/editor"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                title="Editor"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
                   isEditorRoute
                     ? "bg-zinc-800 text-emerald-300"
-                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                    : "text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
                 }`}
               >
-                <Code2 className="h-3.5 w-3.5" />
-                Editor
+                <Code2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Editor</span>
               </Link>
               <Link
                 to="/slides"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                title="Slides"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
                   isSlidesRoute
                     ? "bg-zinc-800 text-amber-300"
-                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                    : "text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
                 }`}
               >
-                <Presentation className="h-3.5 w-3.5" />
-                Slides
+                <Presentation className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Slides</span>
               </Link>
             </nav>
           )}
