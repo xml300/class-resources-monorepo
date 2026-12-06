@@ -323,27 +323,32 @@ export function ProjectDetailPage() {
             )}
           </div>
 
-          {artifacts.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {artifacts.map((art) => {
-                const Icon = art.icon;
-                return (
-                  <a
-                    key={art.label}
-                    href={art.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={art.sub}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-200"
-                  >
-                    <Icon className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>{art.label.split(" ")[0]}</span>
-                    <ExternalLink className="h-3 w-3 opacity-60" />
-                  </a>
-                );
-              })}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Link
+              to={`/editor?miniProject=${encodeURIComponent(project.id)}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/60 px-2.5 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-900/80"
+            >
+              <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Open in Full Editor</span>
+            </Link>
+            {artifacts.map((art) => {
+              const Icon = art.icon;
+              return (
+                <a
+                  key={art.label}
+                  href={art.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={art.sub}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-200"
+                >
+                  <Icon className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>{art.label.split(" ")[0]}</span>
+                  <ExternalLink className="h-3 w-3 opacity-60" />
+                </a>
+              );
+            })}
+          </div>
         </div>
 
         {project.summary && (

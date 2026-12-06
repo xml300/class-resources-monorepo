@@ -7,11 +7,12 @@ import {
   FileText,
   RefreshCw,
 } from "lucide-react";
-import type { ResourceWithDayDTO } from "@repo/shared";
+import { isGoogleSlidesUrl, type ResourceWithDayDTO } from "@repo/shared";
 import { api } from "../lib/api";
 import { useDays } from "../context/DaysContext";
 import { ResourceBadge } from "../components/ResourceBadge";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { GoogleSlidesViewer } from "../components/GoogleSlidesViewer";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
 
 function isMarkdownUrl(url: string | null): boolean {
@@ -196,10 +197,12 @@ export function ResourceDetailPage() {
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 sm:p-8">
         <div className="flex flex-wrap items-center gap-2.5">
           <ResourceBadge type={resource.type} />
-          <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-xs font-medium text-zinc-300">
-            <FileText className="h-3 w-3 text-emerald-400" />
-            Markdown
-          </span>
+          {!isGoogleSlidesUrl(resource.url) && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-xs font-medium text-zinc-300">
+              <FileText className="h-3 w-3 text-emerald-400" />
+              Markdown
+            </span>
+          )}
           <Link
             to={`/?day=${resource.day.dayNumber}`}
             className="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-0.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:text-emerald-300"
@@ -218,17 +221,19 @@ export function ResourceDetailPage() {
         )}
 
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-4">
-          <button
-            type="button"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:bg-emerald-950/60 hover:text-emerald-200 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
-            />
-            Refresh
-          </button>
+          {!isGoogleSlidesUrl(resource.url) && (
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-700 hover:bg-emerald-950/60 hover:text-emerald-200 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          )}
           {resource.url && (
             <a
               href={resource.url}
@@ -237,32 +242,41 @@ export function ResourceDetailPage() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              Open Source Document
+              {isGoogleSlidesUrl(resource.url)
+                ? "Open in Google Slides"
+                : "Open Source Document"}
             </a>
           )}
         </div>
       </div>
 
+      {/* Google Slides Deck Renderer */}
+      {resource.url && isGoogleSlidesUrl(resource.url) && (
+        <GoogleSlidesViewer url={resource.url} title={resource.title} />
+      )}
+
       {/* Document Body */}
-      <article className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 sm:p-8">
-        {markdownBody ? (
-          <MarkdownContent content={markdownBody} />
-        ) : (
-          <p className="text-sm text-zinc-500 italic">
-            No markdown content available.{" "}
-            {resource.url ? (
-              <a
-                href={resource.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-emerald-400 underline"
-              >
-                Open external link
-              </a>
-            ) : null}
-          </p>
-        )}
-      </article>
+      {(markdownBody || !isGoogleSlidesUrl(resource.url)) && (
+        <article className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 sm:p-8">
+          {markdownBody ? (
+            <MarkdownContent content={markdownBody} />
+          ) : (
+            <p className="text-sm text-zinc-500 italic">
+              No markdown content available.{" "}
+              {resource.url ? (
+                <a
+                  href={resource.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 underline"
+                >
+                  Open external link
+                </a>
+              ) : null}
+            </p>
+          )}
+        </article>
+      )}
     </div>
   );
 }

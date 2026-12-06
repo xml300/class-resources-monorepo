@@ -30,6 +30,7 @@ import {
   PROJECT_DIFFICULTY_LABELS,
   RESOURCE_TYPE_LABELS,
   inferCodeLanguage,
+  isGoogleSlidesUrl,
   type MiniProjectDTO,
   type ProjectDifficulty,
 } from "@repo/shared";
@@ -677,8 +678,9 @@ export function HomePage() {
                         const hasMarkdown =
                           Boolean(resource.content) ||
                           isMarkdownUrl(resource.url);
+                        const isSlidesDeck = isGoogleSlidesUrl(resource.url);
 
-                        if (!hasMarkdown) {
+                        if (!hasMarkdown && !isSlidesDeck) {
                           return (
                             <a
                               key={resource.id}
@@ -716,10 +718,12 @@ export function HomePage() {
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2.5">
                                 <ResourceBadge type={resource.type} />
-                                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300">
-                                  <FileText className="h-3 w-3 text-emerald-400" />
-                                  Markdown
-                                </span>
+                                {!isSlidesDeck && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300">
+                                    <FileText className="h-3 w-3 text-emerald-400" />
+                                    Markdown
+                                  </span>
+                                )}
                                 <h3 className="text-base font-semibold text-zinc-100 group-hover:text-emerald-300">
                                   {resource.title}
                                 </h3>

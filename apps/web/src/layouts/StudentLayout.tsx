@@ -103,6 +103,27 @@ export function StudentLayout() {
     }
   }, []);
 
+  useEffect(() => {
+    const onRemoteToggle = () => {
+      if (window.innerWidth >= 1024) {
+        setDesktopCollapsed((prev) => {
+          const next = !prev;
+          try {
+            localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      } else {
+        setSidebarOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("remote:toggle-sidebar", onRemoteToggle);
+    return () =>
+      window.removeEventListener("remote:toggle-sidebar", onRemoteToggle);
+  }, []);
+
   const collapseDesktopSidebar = useCallback(
     () => setCollapsedPersisted(true),
     [setCollapsedPersisted]

@@ -2,18 +2,26 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
+  Code2,
   GraduationCap,
   LogOut,
+  Presentation,
+  Radio,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useDays } from "../context/DaysContext";
+import { useWebRtcHost } from "../context/WebRtcHostContext";
 
 export function Navbar() {
   const { authenticated, email, logout } = useAuth();
   const { days, activeDay, setActiveDayNumber } = useDays();
+  const { status, connectedClients, panelOpen, setPanelOpen } = useWebRtcHost();
   const location = useLocation();
   const navigate = useNavigate();
   const isAdminRoute = location.pathname.startsWith("/admin");
+  const isRemoteRoute = location.pathname.startsWith("/remote");
+  const isEditorRoute = location.pathname.startsWith("/editor");
+  const isSlidesRoute = location.pathname.startsWith("/slides");
 
   const handleLogout = async () => {
     await logout();
@@ -31,7 +39,8 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur">
-        <div className="flex h-16 w-full items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+      <div className="flex h-16 w-full items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-3 sm:gap-5">
           <Link
             to={!isAdminRoute && activeDay ? `/?day=${activeDay.dayNumber}` : "/"}
             className="flex min-w-0 items-center gap-2 font-semibold text-zinc-100 transition hover:text-emerald-400 sm:gap-2.5"
@@ -49,74 +58,129 @@ export function Navbar() {
             </div>
           </Link>
 
-          {/* Top-right narrow day-based navigation on student view */}
-          {!isAdminRoute && days.length > 0 && activeDay && (
-              <nav
-                aria-label="Day navigation"
-                className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-900/90 p-1 sm:gap-1"
+          {!isAdminRoute && !isRemoteRoute && (
+            <nav className="hidden items-center gap-1 md:flex">
+              <Link
+                to="/editor"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  isEditorRoute
+                    ? "bg-zinc-800 text-emerald-300"
+                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                }`}
               >
-                <button
-                  type="button"
-                  disabled={!prevDay}
-                  onClick={() =>
-                    prevDay && setActiveDayNumber(prevDay.dayNumber)
-                  }
-                  title={prevDay ? `Day ${prevDay.dayNumber}` : "First day"}
-                  className="flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent sm:w-7"
+                <Code2 className="h-3.5 w-3.5" />
+                Editor
+              </Link>
+              <Link
+                to="/slides"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  isSlidesRoute
+                    ? "bg-zinc-800 text-amber-300"
+                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                }`}
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                Slides
+              </Link>
+            </nav>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Top-right narrow day-based navigation on student view */}
+          {!isAdminRoute && !isRemoteRoute && days.length > 0 && activeDay && (
+            <nav
+              aria-label="Day navigation"
+              className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-900/90 p-1 sm:gap-1"
+            >
+              <button
+                type="button"
+                disabled={!prevDay}
+                onClick={() =>
+                  prevDay && setActiveDayNumber(prevDay.dayNumber)
+                }
+                title={prevDay ? `Day ${prevDay.dayNumber}` : "First day"}
+                className="flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent sm:w-7"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+
+              <div className="relative flex min-w-0 items-center">
+                <select
+                  aria-label="Select class day"
+                  value={activeDay.dayNumber}
+                  onChange={(e) => setActiveDayNumber(Number(e.target.value))}
+                  className="max-w-[7rem] cursor-pointer appearance-none truncate rounded-lg bg-emerald-800 px-2 py-1 text-center text-xs font-medium text-emerald-50 shadow-xs transition hover:bg-emerald-700 focus:outline-none sm:max-w-[14rem] sm:px-3 md:max-w-[18rem]"
                 >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
+                  {days.map((day) => (
+                    <option
+                      key={day.id}
+                      value={day.dayNumber}
+                      className="bg-zinc-900 text-zinc-100"
+                    >
+                      Day {day.dayNumber} — {day.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                <div className="relative flex min-w-0 items-center">
-                  <select
-                    aria-label="Select class day"
-                    value={activeDay.dayNumber}
-                    onChange={(e) => setActiveDayNumber(Number(e.target.value))}
-                    className="max-w-[7.5rem] cursor-pointer appearance-none truncate rounded-lg bg-emerald-800 px-2 py-1 text-center text-xs font-medium text-emerald-50 shadow-xs transition hover:bg-emerald-700 focus:outline-none sm:max-w-[16rem] sm:px-3 md:max-w-[20rem]"
-                  >
-                    {days.map((day) => (
-                      <option
-                        key={day.id}
-                        value={day.dayNumber}
-                        className="bg-zinc-900 text-zinc-100"
-                      >
-                        Day {day.dayNumber} — {day.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <button
+                type="button"
+                disabled={!nextDay}
+                onClick={() =>
+                  nextDay && setActiveDayNumber(nextDay.dayNumber)
+                }
+                title={nextDay ? `Day ${nextDay.dayNumber}` : "Last day"}
+                className="flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent sm:w-7"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </nav>
+          )}
 
-                <button
-                  type="button"
-                  disabled={!nextDay}
-                  onClick={() =>
-                    nextDay && setActiveDayNumber(nextDay.dayNumber)
-                  }
-                  title={nextDay ? `Day ${nextDay.dayNumber}` : "Last day"}
-                  className="flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent sm:w-7"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </nav>
-            )}
-
-        {/* Admin route controls only */}
-        {isAdminRoute && authenticated && (
-          <nav className="flex items-center gap-2.5">
-            <span className="hidden text-xs text-zinc-400 md:inline">
-              {email}
-            </span>
+          {/* WebRTC Remote Host Toggle */}
+          {!isAdminRoute && !isRemoteRoute && (
             <button
               type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Sign out"
+              onClick={() => setPanelOpen(!panelOpen)}
+              title="WebRTC Remote Control Host"
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
+                status === "hosting"
+                  ? "border-emerald-700/70 bg-emerald-950/80 text-emerald-300"
+                  : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:text-white"
+              }`}
             >
-              <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Logout</span>
+              <Radio
+                className={`h-3.5 w-3.5 ${
+                  status === "hosting" ? "animate-pulse text-emerald-400" : ""
+                }`}
+              />
+              <span className="hidden lg:inline">
+                {status === "hosting"
+                  ? `Remote (${connectedClients})`
+                  : "Remote"}
+              </span>
             </button>
-          </nav>
-        )}
+          )}
+
+          {/* Admin route controls only */}
+          {isAdminRoute && authenticated && (
+            <nav className="flex items-center gap-2.5">
+              <span className="hidden text-xs text-zinc-400 md:inline">
+                {email}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Sign out"
+              >
+                <LogOut className="h-4 w-4" />
+                <span className="hidden sm:inline">Logout</span>
+              </button>
+            </nav>
+          )}
+        </div>
       </div>
     </header>
   );

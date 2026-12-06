@@ -818,3 +818,200 @@ export function getPublishStatus(
   return ts <= now.getTime() ? "published" : "scheduled";
 }
 
+// ---------------------------------------------------------------------------
+// Google Slides URL Helpers
+// ---------------------------------------------------------------------------
+
+export function extractGoogleSlidesId(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (/^[a-zA-Z0-9_-]{16,128}$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      !parsed.hostname.endsWith("docs.google.com") &&
+      !parsed.hostname.endsWith("slides.google.com") &&
+      !parsed.hostname.endsWith("drive.google.com")
+    ) {
+      return null;
+    }
+    const presentationMatch = /\/presentation\/d\/(?:e\/)?([a-zA-Z0-9_-]+)/.exec(
+      parsed.pathname
+    );
+    if (presentationMatch) return presentationMatch[1];
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isGoogleSlidesUrl(rawUrl: string | null | undefined): boolean {
+  return extractGoogleSlidesId(rawUrl) !== null;
+}
+
+export function buildGoogleSlidesEmbedUrl(presentationId: string): string {
+  return `https://docs.google.com/presentation/d/${encodeURIComponent(
+    presentationId
+  )}/embed?start=false&loop=false&delayms=60000`;
+}
+
+export function buildGoogleSlidesViewUrl(presentationId: string): string {
+  return `https://docs.google.com/presentation/d/${encodeURIComponent(
+    presentationId
+  )}/present`;
+}
+
+// ---------------------------------------------------------------------------
+// WebRTC Remote Control Protocol & Signaling Schemas
+// ---------------------------------------------------------------------------
+
+export const remoteCommandSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("navigate"),
+    path: z.string().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal("set_day"),
+    dayNumber: z.number().int().min(1).optional(),
+    direction: z.enum(["prev", "next"]).optional(),
+  }),
+  z.object({
+    type: z.literal("history"),
+    action: z.enum(["back", "forward", "reload"]),
+  }),
+  z.object({
+    type: z.literal("jump_section"),
+    section: z.enum(["challenges", "code", "projects", "resources", "top"]),
+  }),
+  z.object({
+    type: z.literal("scroll"),
+    direction: z.enum(["up", "down", "top", "bottom"]),
+    amount: z.number().int().min(50).max(2000).optional(),
+  }),
+  z.object({
+    type: z.literal("zoom"),
+    action: z.enum(["in", "out", "reset"]),
+  }),
+  z.object({
+    type: z.literal("toggle_sidebar"),
+  }),
+  z.object({
+    type: z.literal("banner"),
+    message: z.string().max(240).nullable(),
+    tone: z.enum(["info", "highlight", "warning"]).optional(),
+  }),
+  z.object({
+    type: z.literal("slides_next"),
+  }),
+  z.object({
+    type: z.literal("slides_prev"),
+  }),
+  z.object({
+    type: z.literal("slides_goto"),
+    slide: z.number().int().min(1),
+  }),
+  z.object({
+    type: z.literal("slides_first"),
+  }),
+  z.object({
+    type: z.literal("slides_last"),
+  }),
+  z.object({
+    type: z.literal("slides_blackout"),
+    enabled: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("slides_fullscreen"),
+  }),
+  z.object({
+    type: z.literal("slides_load_url"),
+    url: z.string().min(1).max(1000),
+    title: z.string().max(200).optional(),
+  }),
+  z.object({
+    type: z.literal("slides_pointer"),
+    x: z.number().min(0).max(1).nullable(),
+    y: z.number().min(0).max(1).nullable(),
+  }),
+  z.object({
+    type: z.literal("editor_select_project"),
+    projectId: z.string().min(1).max(200),
+  }),
+  z.object({
+    type: z.literal("editor_open_file"),
+    path: z.string().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal("editor_run"),
+  }),
+  z.object({
+    type: z.literal("editor_stop"),
+  }),
+  z.object({
+    type: z.literal("editor_clear_console"),
+  }),
+  z.object({
+    type: z.literal("editor_set_tab"),
+    tab: z.enum(["instructions", "console", "preview", "api"]),
+  }),
+  z.object({
+    type: z.literal("request_state"),
+  }),
+]);
+
+export type RemoteCommand = z.infer<typeof remoteCommandSchema>;
+
+export interface RemoteSlideState {
+  active: boolean;
+  presentationId: string | null;
+  title: string;
+  currentSlide: number;
+  totalSlides: number;
+  blackout: boolean;
+  mode: "pdf" | "embed";
+}
+
+export interface RemoteEditorState {
+  active: boolean;
+  projectId: string | null;
+  projectTitle: string | null;
+  projects: Array<{ id: string; title: string }>;
+  files: string[];
+  activeFile: string | null;
+  phase: string;
+  rightTab: string;
+}
+
+export interface RemoteStateSnapshot {
+  type: "state_snapshot";
+  pathname: string;
+  title: string;
+  zoomPercent: number;
+  banner: { message: string; tone: "info" | "highlight" | "warning" } | null;
+  activeDayNumber: number | null;
+  days: Array<{ id: string; dayNumber: number; title: string; isLocked: boolean }>;
+  dayResources: Array<{
+    id: string;
+    title: string;
+    type: ResourceType;
+    isSlides: boolean;
+    url: string | null;
+  }>;
+  slides: RemoteSlideState;
+  editor: RemoteEditorState;
+  updatedAt: number;
+}
+
+export const webrtcSignalPayloadSchema = z.object({
+  sender: z.enum(["host", "client"]),
+  clientId: z.string().min(1).max(100),
+  hostToken: z.string().min(1).max(200).optional(),
+  kind: z.enum(["offer", "answer", "ice-candidate", "client-join", "client-leave"]),
+  payload: z.unknown().optional(),
+});
+
+export type WebRtcSignalPayload = z.infer<typeof webrtcSignalPayloadSchema>;
+
+

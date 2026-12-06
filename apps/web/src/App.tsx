@@ -2,7 +2,9 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { DaysProvider } from "./context/DaysContext";
+import { WebRtcHostProvider } from "./context/WebRtcHostContext";
 import { Navbar } from "./components/Navbar";
+import { WebRtcHostPanel } from "./components/WebRtcHostPanel";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { StudentLayout } from "./layouts/StudentLayout";
 import { AdminLayout } from "./layouts/AdminLayout";
@@ -26,6 +28,21 @@ const ProjectDetailPage = lazy(() =>
 const ResourceDetailPage = lazy(() =>
   import("./pages/ResourceDetailPage").then((m) => ({
     default: m.ResourceDetailPage,
+  }))
+);
+const EditorPage = lazy(() =>
+  import("./pages/EditorPage").then((m) => ({
+    default: m.EditorPage,
+  }))
+);
+const SlidesPage = lazy(() =>
+  import("./pages/SlidesPage").then((m) => ({
+    default: m.SlidesPage,
+  }))
+);
+const RemoteControlPage = lazy(() =>
+  import("./pages/RemoteControlPage").then((m) => ({
+    default: m.RemoteControlPage,
   }))
 );
 const AdminLoginPage = lazy(() =>
@@ -72,67 +89,76 @@ export function App() {
     <BrowserRouter>
       <AuthProvider>
         <DaysProvider>
-          <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100">
-            <Navbar />
-            <main className="w-full max-w-full">
-              <Suspense fallback={<RouteFallback />}>
-                <Routes>
-                  <Route element={<StudentLayout />}>
-                    <Route path="/" element={<HomePage />} />
-                    <Route
-                      path="/resources/:id"
-                      element={<ResourceDetailPage />}
-                    />
-                    <Route
-                      path="/exercises"
-                      element={<LegacySectionRedirect hash="section-challenges" />}
-                    />
-                    <Route
-                      path="/exercises/:id"
-                      element={<ExerciseDetailPage />}
-                    />
-                    <Route
-                      path="/code"
-                      element={<LegacySectionRedirect hash="section-code" />}
-                    />
-                    <Route path="/code/:id" element={<CodeDetailPage />} />
-                    <Route
-                      path="/projects"
-                      element={<LegacySectionRedirect hash="section-projects" />}
-                    />
-                    <Route
-                      path="/projects/:id"
-                      element={<ProjectDetailPage />}
-                    />
-                  </Route>
+          <WebRtcHostProvider>
+            <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100">
+              <Navbar />
+              <WebRtcHostPanel />
+              <main className="w-full max-w-full">
+                <Suspense fallback={<RouteFallback />}>
+                  <Routes>
+                    <Route element={<StudentLayout />}>
+                      <Route path="/" element={<HomePage />} />
+                      <Route
+                        path="/resources/:id"
+                        element={<ResourceDetailPage />}
+                      />
+                      <Route
+                        path="/exercises"
+                        element={<LegacySectionRedirect hash="section-challenges" />}
+                      />
+                      <Route
+                        path="/exercises/:id"
+                        element={<ExerciseDetailPage />}
+                      />
+                      <Route
+                        path="/code"
+                        element={<LegacySectionRedirect hash="section-code" />}
+                      />
+                      <Route path="/code/:id" element={<CodeDetailPage />} />
+                      <Route
+                        path="/projects"
+                        element={<LegacySectionRedirect hash="section-projects" />}
+                      />
+                      <Route
+                        path="/projects/:id"
+                        element={<ProjectDetailPage />}
+                      />
+                    </Route>
 
-                  <Route path="/admin/login" element={<AdminLoginPage />} />
+                    <Route path="/editor" element={<EditorPage />} />
+                    <Route path="/editor/:projectId" element={<EditorPage />} />
+                    <Route path="/slides" element={<SlidesPage />} />
+                    <Route path="/remote" element={<RemoteControlPage />} />
+                    <Route path="/remote/:code" element={<RemoteControlPage />} />
 
-                  <Route
-                    element={
-                      <ProtectedRoute>
-                        <AdminLayout />
-                      </ProtectedRoute>
-                    }
-                  >
-                    <Route path="/admin" element={<AdminDashboardPage />} />
+                    <Route path="/admin/login" element={<AdminLoginPage />} />
+
                     <Route
-                      path="/admin/days/:id"
-                      element={<AdminDayResourcesPage />}
-                    />
-                    <Route
-                      path="/admin/projects"
-                      element={<AdminProjectsPage />}
-                    />
-                    <Route
-                      path="/admin/prs"
-                      element={<AdminPullRequestsPage />}
-                    />
-                  </Route>
-                </Routes>
-              </Suspense>
-            </main>
-          </div>
+                      element={
+                        <ProtectedRoute>
+                          <AdminLayout />
+                        </ProtectedRoute>
+                      }
+                    >
+                      <Route path="/admin" element={<AdminDashboardPage />} />
+                      <Route
+                        path="/admin/days/:id"
+                        element={<AdminDayResourcesPage />}
+                      />
+                      <Route
+                        path="/admin/projects"
+                        element={<AdminProjectsPage />}
+                      />
+                      <Route
+                        path="/admin/prs"
+                        element={<AdminPullRequestsPage />}
+                      />
+                    </Route>
+                  </Routes>
+                </Suspense>
+              </main>
+            </div>
+          </WebRtcHostProvider>
         </DaysProvider>
       </AuthProvider>
     </BrowserRouter>

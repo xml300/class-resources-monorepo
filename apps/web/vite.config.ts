@@ -21,6 +21,9 @@ export default defineConfig({
           if (id.includes("/@webcontainer/")) {
             return "vendor-webcontainer";
           }
+          if (id.includes("/pdfjs-dist/")) {
+            return "vendor-pdfjs";
+          }
           if (
             id.includes("/codemirror/") ||
             id.includes("/@codemirror/view/") ||

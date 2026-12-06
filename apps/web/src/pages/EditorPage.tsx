@@ -1,0 +1,497 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  BookOpen,
+  Code2,
+  Copy,
+  FolderInput,
+  FolderKanban,
+  Pencil,
+  Plus,
+  Radio,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { MiniProjectDTO } from "@repo/shared";
+import {
+  ProjectWorkspace,
+  type TemplateId,
+} from "../components/ProjectWorkspace";
+import {
+  createEditorProject,
+  deleteEditorProject,
+  duplicateEditorProject,
+  importMiniProjectToEditor,
+  listEditorProjects,
+  renameEditorProject,
+  toWorkspaceProject,
+  type EditorProjectRecord,
+} from "../lib/editorProjects";
+import { scanFileListFolder } from "../lib/folderUpload";
+import { api } from "../lib/api";
+import { useWebRtcHost } from "../context/WebRtcHostContext";
+
+export function EditorPage() {
+  const { projectId } = useParams<{ projectId?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { status, connectedClients, setPanelOpen } = useWebRtcHost();
+
+  const [projects, setProjects] = useState<EditorProjectRecord[]>(() =>
+    listEditorProjects()
+  );
+  const [activeId, setActiveId] = useState<string>(() => {
+    const initial = listEditorProjects();
+    if (projectId && initial.some((p) => p.id === projectId)) {
+      return projectId;
+    }
+    return initial[0].id;
+  });
+
+  // Modals & UI state
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newTemplate, setNewTemplate] = useState<TemplateId>("node");
+
+  const [showCourseModal, setShowCourseModal] = useState(false);
+  const [courseProjects, setCourseProjects] = useState<MiniProjectDTO[]>([]);
+  const [courseLoading, setCourseLoading] = useState(false);
+
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sync URL param changes
+  useEffect(() => {
+    if (projectId && projects.some((p) => p.id === projectId)) {
+      setActiveId(projectId);
+    }
+  }, [projectId, projects]);
+
+  // Support /editor?miniProject=<id> deep-link from ProjectDetailPage
+  useEffect(() => {
+    const miniProjectId = searchParams.get("miniProject");
+    if (!miniProjectId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const mp = await api.getPublicMiniProject(miniProjectId);
+        if (cancelled) return;
+        const imported = importMiniProjectToEditor(mp);
+        setProjects(listEditorProjects());
+        setActiveId(imported.id);
+        setSearchParams({}, { replace: true });
+        navigate(`/editor/${encodeURIComponent(imported.id)}`, {
+          replace: true,
+        });
+      } catch {
+        // ignore if mini project cannot be loaded
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams, navigate]);
+
+  const activeRecord = useMemo(
+    () => projects.find((p) => p.id === activeId) ?? projects[0],
+    [projects, activeId]
+  );
+
+  const workspaceProject = useMemo(
+    () => toWorkspaceProject(activeRecord),
+    [activeRecord]
+  );
+
+  const selectProject = (id: string) => {
+    setActiveId(id);
+    navigate(`/editor/${encodeURIComponent(id)}`, { replace: true });
+  };
+
+  const handleCreateProject = (e: FormEvent) => {
+    e.preventDefault();
+    const created = createEditorProject({
+      title: newTitle.trim() || "New Project",
+      template: newTemplate,
+    });
+    setProjects(listEditorProjects());
+    setNewTitle("");
+    setShowNewModal(false);
+    selectProject(created.id);
+  };
+
+  const handleCommitRename = (e: FormEvent) => {
+    e.preventDefault();
+    if (!renameDraft.trim()) {
+      setRenaming(false);
+      return;
+    }
+    setProjects(renameEditorProject(activeRecord.id, renameDraft.trim()));
+    setRenaming(false);
+  };
+
+  const handleDuplicate = () => {
+    const { projects: next, created } = duplicateEditorProject(activeRecord.id);
+    setProjects(next);
+    if (created) selectProject(created.id);
+  };
+
+  const handleDelete = () => {
+    if (
+      !window.confirm(
+        `Delete project "${activeRecord.title}" and its local workspace files?`
+      )
+    ) {
+      return;
+    }
+    const next = deleteEditorProject(activeRecord.id);
+    setProjects(next);
+    selectProject(next[0].id);
+  };
+
+  const handleFolderSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const scan = await scanFileListFolder(files);
+      if (scan.files.length === 0) {
+        setImportStatus("No text/code files found in the selected folder.");
+        return;
+      }
+      const hasHtml = scan.files.some((f) => f.path === "index.html");
+      const hasExpress = scan.files.some(
+        (f) => f.path === "package.json" && f.content.includes("express")
+      );
+      const template: TemplateId = hasExpress
+        ? "express"
+        : hasHtml
+          ? "web"
+          : "node";
+      const created = createEditorProject({
+        title: scan.folderName || "Imported Project",
+        template,
+        files: scan.files.map((f) => ({ path: f.path, content: f.content })),
+      });
+      setProjects(listEditorProjects());
+      selectProject(created.id);
+      setImportStatus(
+        `Imported "${created.title}" (${scan.files.length} files).`
+      );
+      window.setTimeout(() => setImportStatus(null), 4000);
+    } catch (err) {
+      setImportStatus(
+        err instanceof Error ? err.message : "Failed to import folder"
+      );
+    }
+  };
+
+  const openCoursePicker = async () => {
+    setShowCourseModal(true);
+    setCourseLoading(true);
+    try {
+      const list = await api.getPublicMiniProjects();
+      setCourseProjects(list);
+    } catch {
+      setCourseProjects([]);
+    } finally {
+      setCourseLoading(false);
+    }
+  };
+
+  const handleOpenCourseProject = (mp: MiniProjectDTO) => {
+    const record = importMiniProjectToEditor(mp);
+    setProjects(listEditorProjects());
+    setShowCourseModal(false);
+    selectProject(record.id);
+  };
+
+  return (
+    <div className="flex min-h-[calc(100vh-4rem)] flex-col gap-3 px-3 py-3 sm:px-5">
+      {/* Top Workbench Project Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 text-emerald-400">
+            <FolderKanban className="h-4 w-4 shrink-0" />
+            <span className="hidden text-xs font-semibold tracking-wide uppercase sm:inline">
+              Editor
+            </span>
+          </div>
+
+          {renaming ? (
+            <form onSubmit={handleCommitRename} className="flex items-center gap-1">
+              <input
+                type="text"
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => setRenaming(false)}
+                className="w-44 rounded-lg border border-emerald-600 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-100 focus:outline-none sm:w-56"
+              />
+            </form>
+          ) : (
+            <select
+              aria-label="Select editor project"
+              value={activeRecord.id}
+              onChange={(e) => selectProject(e.target.value)}
+              className="max-w-[13rem] cursor-pointer truncate rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 focus:border-emerald-600 focus:outline-none sm:max-w-[18rem]"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setRenameDraft(activeRecord.title);
+                setRenaming(true);
+              }}
+              title="Rename project"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDuplicate}
+              title="Duplicate project"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDelete}
+              title="Delete project"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-red-900 hover:text-red-300"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Project
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void openCoursePicker()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden sm:inline">Course Projects</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => folderInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+          >
+            <FolderInput className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden sm:inline">Import Folder</span>
+          </button>
+
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+            onChange={(e) => {
+              void handleFolderSelected(e.target.files);
+              e.target.value = "";
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => setPanelOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              status === "hosting"
+                ? "border-emerald-700/70 bg-emerald-950/70 text-emerald-300"
+                : "border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700"
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">
+              {status === "hosting"
+                ? `Remote (${connectedClients})`
+                : "Remote"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {importStatus && (
+        <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200">
+          {importStatus}
+        </div>
+      )}
+
+      {/* Full-Height Project IDE */}
+      <ProjectWorkspace
+        project={workspaceProject}
+        fullHeight
+        availableProjects={projects.map((p) => ({ id: p.id, title: p.title }))}
+        onSelectProject={selectProject}
+      />
+
+      {/* New Project Modal */}
+      {showNewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Code2 className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-zinc-100">
+                  Create New Project
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewModal(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateProject} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                  Project Name
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="e.g. Weather API App"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                  Starter Template
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["node", "Node.js", "Script & CLI"],
+                      ["express", "Express API", "REST Server"],
+                      ["web", "Web App", "HTML/CSS/JS"],
+                    ] as const
+                  ).map(([id, label, sub]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setNewTemplate(id)}
+                      className={`rounded-xl border p-2.5 text-left transition ${
+                        newTemplate === id
+                          ? "border-emerald-500 bg-emerald-950/60 text-emerald-200"
+                          : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{label}</div>
+                      <div className="text-[10px] text-zinc-400">{sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewModal(false)}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  Create Project
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Open Course Mini Project Modal */}
+      {showCourseModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-sky-400" />
+                <h2 className="text-sm font-bold text-zinc-100">
+                  Open Course Mini Project
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCourseModal(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+              {courseLoading ? (
+                <div className="py-8 text-center text-xs text-zinc-400">
+                  Loading course projects...
+                </div>
+              ) : courseProjects.length === 0 ? (
+                <div className="py-8 text-center text-xs text-zinc-500">
+                  No published course mini projects found.
+                </div>
+              ) : (
+                courseProjects.map((mp) => (
+                  <button
+                    key={mp.id}
+                    type="button"
+                    onClick={() => handleOpenCourseProject(mp)}
+                    className="flex w-full items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/80 p-3 text-left transition hover:border-emerald-700 hover:bg-zinc-900"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-zinc-100">
+                        {mp.title}
+                      </div>
+                      {mp.summary && (
+                        <p className="mt-0.5 line-clamp-2 text-xs text-zinc-400">
+                          {mp.summary}
+                        </p>
+                      )}
+                    </div>
+                    {mp.day && (
+                      <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-300">
+                        Day {mp.day.dayNumber}
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

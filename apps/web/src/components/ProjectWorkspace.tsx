@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { inferCodeLanguage, type MiniProjectDTO } from "@repo/shared";
+import { inferCodeLanguage } from "@repo/shared";
 import { CodeMirrorEditor } from "./CodeMirrorEditor";
 import { MarkdownContent } from "./MarkdownContent";
 import {
@@ -53,13 +53,24 @@ import {
 import { isWebContainerSupported } from "../lib/webcontainerRunner";
 import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { triggerZipDownload } from "../lib/zipDownload";
+import { useWebRtcHost } from "../context/WebRtcHostContext";
 
-interface WorkspaceFile {
+export interface WorkspaceFile {
   path: string;
   content: string;
 }
 
-type TemplateId = "node" | "express" | "web";
+export type TemplateId = "node" | "express" | "web";
+
+export interface WorkspaceProject {
+  id: string;
+  title: string;
+  summary?: string | null;
+  instructions?: string | null;
+  tags?: string[];
+  initialTemplate?: TemplateId;
+  initialFiles?: WorkspaceFile[];
+}
 
 interface StoredWorkspaceState {
   template: TemplateId;
@@ -70,9 +81,12 @@ interface StoredWorkspaceState {
 }
 
 interface ProjectWorkspaceProps {
-  project: MiniProjectDTO;
-  refreshingInstructions: boolean;
-  onRefreshInstructions: () => void;
+  project: WorkspaceProject;
+  refreshingInstructions?: boolean;
+  onRefreshInstructions?: () => void;
+  fullHeight?: boolean;
+  availableProjects?: Array<{ id: string; title: string }>;
+  onSelectProject?: (projectId: string) => void;
 }
 
 const TEMPLATE_LABELS: Record<TemplateId, string> = {
@@ -230,8 +244,9 @@ console.log("Hello from ${title.replace(/"/g, '\\"')}!");
   ];
 }
 
-function inferDefaultTemplate(project: MiniProjectDTO): TemplateId {
-  const haystack = `${project.title} ${project.summary ?? ""} ${project.tags.join(" ")}`.toLowerCase();
+function inferDefaultTemplate(project: WorkspaceProject): TemplateId {
+  if (project.initialTemplate) return project.initialTemplate;
+  const haystack = `${project.title} ${project.summary ?? ""} ${(project.tags ?? []).join(" ")}`.toLowerCase();
   if (
     haystack.includes("express") ||
     haystack.includes("rest") ||
@@ -265,7 +280,7 @@ function normalizePath(raw: string): string {
     .replace(/\/$/, "");
 }
 
-function readStoredWorkspace(project: MiniProjectDTO): StoredWorkspaceState {
+function readStoredWorkspace(project: WorkspaceProject): StoredWorkspaceState {
   try {
     const raw = localStorage.getItem(getStorageKey(project.id));
     if (raw) {
@@ -303,7 +318,10 @@ function readStoredWorkspace(project: MiniProjectDTO): StoredWorkspaceState {
   }
 
   const template = inferDefaultTemplate(project);
-  const files = getTemplateFiles(template, project.title);
+  const files =
+    project.initialFiles && project.initialFiles.length > 0
+      ? project.initialFiles
+      : getTemplateFiles(template, project.title);
   const primary =
     files.find((f) => f.path !== "package.json")?.path ?? files[0].path;
   return {
@@ -420,9 +438,13 @@ function getRunCommandOptions(files: WorkspaceFile[]): string[] {
 
 export function ProjectWorkspace({
   project,
-  refreshingInstructions,
+  refreshingInstructions = false,
   onRefreshInstructions,
+  fullHeight = false,
+  availableProjects,
+  onSelectProject,
 }: ProjectWorkspaceProps) {
+  const { registerEditorController, notifyEditorStateChanged } = useWebRtcHost();
   const [workspace, setWorkspace] = useState<StoredWorkspaceState>(() =>
     readStoredWorkspace(project)
   );
@@ -801,12 +823,83 @@ export function ProjectWorkspace({
     appendConsoleOutput,
   ]);
 
-  const handleStop = async () => {
+  const handleStop = useCallback(async () => {
     await stopProjectExecution();
     setPhase("exited");
     setPhaseDetail("Stopped");
     appendConsoleOutput("\n[Stopped]\n");
+  }, [appendConsoleOutput]);
+
+  // Register live editor controller with WebRTC Remote Host
+  const editorRemoteStateRef = useRef({
+    projectId: project.id,
+    projectTitle: project.title,
+    availableProjects: availableProjects ?? [{ id: project.id, title: project.title }],
+    files: workspace.files.map((f) => f.path),
+    activeFile: workspace.activeFile,
+    phase,
+    outputTab,
+  });
+  editorRemoteStateRef.current = {
+    projectId: project.id,
+    projectTitle: project.title,
+    availableProjects: availableProjects ?? [{ id: project.id, title: project.title }],
+    files: workspace.files.map((f) => f.path),
+    activeFile: workspace.activeFile,
+    phase,
+    outputTab,
   };
+
+  useEffect(() => {
+    registerEditorController({
+      getState: () => ({
+        active: true,
+        projectId: editorRemoteStateRef.current.projectId,
+        projectTitle: editorRemoteStateRef.current.projectTitle,
+        projects: editorRemoteStateRef.current.availableProjects,
+        files: editorRemoteStateRef.current.files,
+        activeFile: editorRemoteStateRef.current.activeFile,
+        phase: editorRemoteStateRef.current.phase,
+        rightTab: editorRemoteStateRef.current.outputTab,
+      }),
+      selectProject: onSelectProject,
+      openFile: (path) => openFile(path),
+      run: () => void handleRun(),
+      stop: () => void handleStop(),
+      clearConsole: () => clearConsoleOutput(),
+      setTab: (tab) => {
+        if (tab === "instructions") {
+          setLeftCollapsed(false);
+          setLeftTab("brief");
+        } else {
+          setOutputTab(tab);
+        }
+      },
+    });
+    return () => {
+      registerEditorController(null);
+    };
+  }, [
+    registerEditorController,
+    onSelectProject,
+    openFile,
+    handleRun,
+    handleStop,
+    clearConsoleOutput,
+  ]);
+
+  useEffect(() => {
+    notifyEditorStateChanged();
+  }, [
+    project.id,
+    project.title,
+    availableProjects,
+    workspace.files,
+    workspace.activeFile,
+    phase,
+    outputTab,
+    notifyEditorStateChanged,
+  ]);
 
   const handleRunCustomCommand = async (e: FormEvent) => {
     e.preventDefault();
@@ -975,7 +1068,11 @@ export function ProjectWorkspace({
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
       {/* LEFT PANE: Brief + File Explorer */}
       {!leftCollapsed && (
-        <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/80 xl:col-span-4 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]">
+        <div
+          className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/80 xl:col-span-4 xl:min-h-[600px] ${
+            fullHeight ? "xl:h-[calc(100vh-8.5rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+          }`}
+        >
           <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800 bg-[#18191f] px-2">
             <div className="flex items-center gap-1">
               <button
@@ -1036,7 +1133,7 @@ export function ProjectWorkspace({
                   </button>
                 </>
               )}
-              {leftTab === "brief" && (
+              {leftTab === "brief" && onRefreshInstructions && (
                 <button
                   type="button"
                   onClick={onRefreshInstructions}
@@ -1178,7 +1275,9 @@ export function ProjectWorkspace({
 
       {/* RIGHT PANE: Multi-Tab VS Code Editor + Command Runner + Output */}
       <div
-        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px] ${
+        className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111216] xl:min-h-[600px] ${
+          fullHeight ? "xl:h-[calc(100vh-8.5rem)]" : "xl:h-[calc(100vh-11.5rem)]"
+        } ${
           leftCollapsed ? "xl:col-span-12" : "xl:col-span-8"
         }`}
       >
