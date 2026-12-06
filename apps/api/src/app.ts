@@ -58,23 +58,51 @@ export function createApp() {
   // Serve built Vite frontend from backend when available
   const indexHtmlPath = path.join(webDistDir, "index.html");
   if (fs.existsSync(indexHtmlPath)) {
+    const setNoStoreHeaders = (res: express.Response) => {
+      res.setHeader(
+        "Cache-Control",
+        "no-store, no-cache, must-revalidate, proxy-revalidate"
+      );
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      res.setHeader("Surrogate-Control", "no-store");
+    };
+
+    // Hashed Vite assets under /assets/* are immutable; missing old chunks return 404 (never index.html)
+    app.use(
+      "/assets",
+      express.static(path.join(webDistDir, "assets"), {
+        maxAge: "1y",
+        immutable: true,
+      })
+    );
+    app.use("/assets", (_req, res) => {
+      setNoStoreHeaders(res);
+      res.status(404).end();
+    });
+
+    // Non-hashed root files (e.g. version.json, favicons) must never be cached stale
     app.use(
       express.static(webDistDir, {
-        setHeaders(res, filePath) {
-          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          } else if (path.basename(filePath) === "index.html") {
-            res.setHeader("Cache-Control", "no-cache");
-          }
+        index: false,
+        etag: false,
+        lastModified: false,
+        setHeaders(res) {
+          setNoStoreHeaders(res);
         },
       })
     );
+
     app.get("*", (req, res, next) => {
-      if (req.path.startsWith("/api") || req.path.startsWith("/uploads")) {
+      if (
+        req.path.startsWith("/api") ||
+        req.path.startsWith("/uploads") ||
+        req.path.startsWith("/assets")
+      ) {
         return next();
       }
-      res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(indexHtmlPath);
+      setNoStoreHeaders(res);
+      res.sendFile(indexHtmlPath, { etag: false, lastModified: false });
     });
   }
 

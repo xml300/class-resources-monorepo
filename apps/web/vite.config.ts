@@ -1,13 +1,38 @@
-import { defineConfig } from "vite";
+import crypto from "node:crypto";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+const BUILD_ID = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`;
+
+function versionManifestPlugin(buildId: string): Plugin {
+  return {
+    name: "version-manifest",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "version.json",
+        source: JSON.stringify({
+          buildId,
+          builtAt: new Date().toISOString(),
+        }),
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), versionManifestPlugin(BUILD_ID)],
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
   build: {
     target: "es2022",
     rollupOptions: {
       output: {
+        entryFileNames: "assets/[name]-[hash].js",
+        chunkFileNames: "assets/[name]-[hash].js",
+        assetFileNames: "assets/[name]-[hash][extname]",
         manualChunks(id) {
           if (!id.includes("node_modules")) return;
           if (
