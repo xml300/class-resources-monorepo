@@ -30,9 +30,11 @@ aiRouter.post("/stream", aiStreamLimiter, async (req, res) => {
 
   const abortController = new AbortController();
   const onClose = () => {
-    abortController.abort();
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
   };
-  req.on("close", onClose);
+  res.on("close", onClose);
 
   const sendEvent = (payload: Record<string, unknown>) => {
     if (res.writableEnded || abortController.signal.aborted) return;
@@ -49,6 +51,7 @@ aiRouter.post("/stream", aiStreamLimiter, async (req, res) => {
     sendEvent({ done: true });
   } catch (err) {
     if (!abortController.signal.aborted) {
+      console.error("[ai/stream] error:", err);
       const message =
         err instanceof GeminiConfigError
           ? err.message
@@ -58,7 +61,7 @@ aiRouter.post("/stream", aiStreamLimiter, async (req, res) => {
       sendEvent({ error: message });
     }
   } finally {
-    req.off("close", onClose);
+    res.off("close", onClose);
     if (!res.writableEnded) {
       res.end();
     }

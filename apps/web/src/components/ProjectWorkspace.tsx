@@ -889,9 +889,13 @@ export function ProjectWorkspace({
     aiStreamRef.current?.finish();
   }, []);
 
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+
   const handleAiPrompt = useCallback(
     (prompt: string, mode: "insert" | "replace" = "insert", wpm = DEFAULT_TYPING_WPM) => {
-      const targetPath = workspace.activeFile;
+      const currentWorkspace = workspaceRef.current;
+      const targetPath = currentWorkspace.activeFile;
       const editor = editorRef.current;
       if (!targetPath || !editor) {
         setAiState({
@@ -926,7 +930,7 @@ export function ProjectWorkspace({
           activeFilePath: targetPath,
           prefix,
           suffix,
-          workspaceFiles: workspace.files.map((f) => f.path),
+          workspaceFiles: currentWorkspace.files.map((f) => f.path),
         },
         wpm,
         onText: (chunk) => {
@@ -956,7 +960,7 @@ export function ProjectWorkspace({
 
       aiStreamRef.current = controller;
     },
-    [workspace.activeFile, workspace.files]
+    []
   );
 
   // Stop active AI stream if user switches active file

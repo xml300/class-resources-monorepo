@@ -211,12 +211,12 @@ export function startAiTypingStream(
         if (done) break;
         sseBuffer += decoder.decode(value, { stream: true });
 
-        const parts = sseBuffer.split("\n\n");
+        const parts = sseBuffer.split(/\r?\n\r?\n/);
         sseBuffer = parts.pop() ?? "";
 
         for (const part of parts) {
           const line = part
-            .split("\n")
+            .split(/\r?\n/)
             .find((l) => l.startsWith("data: "));
           if (!line) continue;
           const rawJson = line.slice(6).trim();
