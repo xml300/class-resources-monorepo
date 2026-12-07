@@ -28,8 +28,10 @@ import {
 } from "../lib/webcontainerRunner";
 import { useBatchedConsole } from "../lib/useBatchedConsole";
 import { CodeBlock } from "./CodeBlock";
-import { CodeMirrorEditor } from "./CodeMirrorEditor";
+import { CodeMirrorEditor, type CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { MarkdownContent } from "./MarkdownContent";
+import { useWebRtcHost } from "../context/WebRtcHostContext";
+import { useWorkspaceAiAgent } from "../hooks/useWorkspaceAiAgent";
 
 interface ChallengeWorkspaceProps {
   resourceId: string;
@@ -40,6 +42,8 @@ interface ChallengeWorkspaceProps {
   onPassed: () => void;
   onNextChallenge?: () => void;
   nextChallengeTitle?: string;
+  availableChallenges?: Array<{ id: string; title: string }>;
+  onSelectChallenge?: (sectionId: string) => void;
 }
 
 type LeftTab = "instructions" | "tests" | "solution";
@@ -52,6 +56,9 @@ const STATUS_LABELS: Record<RunnerStatus, string> = {
   ready: "Node.js Ready",
   error: "Runtime Error",
 };
+
+const normalizePath = (raw: string) =>
+  raw.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/").replace(/\/$/, "");
 
 const draftKey = (resourceId: string, sectionId: string) => `challenge-draft:${resourceId}:${sectionId}`;
 
@@ -68,7 +75,10 @@ export function ChallengeWorkspace({
   onPassed,
   onNextChallenge,
   nextChallengeTitle,
+  availableChallenges,
+  onSelectChallenge,
 }: ChallengeWorkspaceProps) {
+  const { registerEditorController, notifyEditorStateChanged } = useWebRtcHost();
   const parsed = useMemo(() => parseChallengeFromMarkdown(markdown, title), [markdown, title]);
 
   const [code, setCode] = useState<string>(() => readDraft(resourceId, sectionId) ?? parsed.starterCode);
@@ -84,6 +94,10 @@ export function ChallengeWorkspace({
   const [result, setResult] = useState<ExecutionResult | null>(null);
   const [outputView, setOutputView] = useState<"results" | "console">("results");
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
+  const wcSyncTimerRef = useRef<number | null>(null);
+  const codeRef = useRef(code);
+  codeRef.current = code;
 
   const wcSupport = useMemo(() => isWebContainerSupported(), []);
 
@@ -130,8 +144,8 @@ export function ChallengeWorkspace({
   const isBusy = runnerStatus === "booting" || runnerStatus === "installing" || runnerStatus === "running";
 
   const execute = useCallback(
-    async (mode: "run" | "sample-test" | "attempt") => {
-      if (isBusy) return;
+    async (mode: "run" | "sample-test" | "attempt"): Promise<ExecutionResult | null> => {
+      if (isBusy) return null;
       clearStreamingOutput();
       setResult(null);
       setOutputView(mode === "run" ? "console" : "results");
@@ -144,7 +158,7 @@ export function ChallengeWorkspace({
       const execResult = await runChallengeInWebContainer({
         mode,
         entryFilename: parsed.entryFilename,
-        code,
+        code: codeRef.current,
         testCode,
         files: parsed.files,
         cliArgs,
@@ -153,13 +167,193 @@ export function ChallengeWorkspace({
       });
       setResult(execResult);
       if (mode === "attempt" && execResult.passed) onPassed();
+      return execResult;
     },
-    [isBusy, parsed.attemptTests, parsed.sampleTests, parsed.entryFilename, parsed.files, code, cliArgs, onPassed, clearStreamingOutput, appendStreamingOutput]
+    [isBusy, parsed.attemptTests, parsed.sampleTests, parsed.entryFilename, parsed.files, cliArgs, onPassed, clearStreamingOutput, appendStreamingOutput]
   );
 
   const handlePrimaryShortcut = useCallback(() => {
     void execute(parsed.sampleTests ? "sample-test" : parsed.attemptTests ? "attempt" : "run");
   }, [execute, parsed.sampleTests, parsed.attemptTests]);
+
+  const allTabPaths = useMemo(
+    () => [parsed.entryFilename, ...parsed.files.map((f) => f.path)],
+    [parsed.entryFilename, parsed.files]
+  );
+
+  const workspaceRef = useRef({
+    files: [{ path: parsed.entryFilename, content: code }, ...parsed.files],
+    folders: [] as string[],
+    activeFile: activeEditorTab as string | null,
+  });
+  workspaceRef.current = {
+    files: [{ path: parsed.entryFilename, content: code }, ...parsed.files],
+    folders: [],
+    activeFile: activeEditorTab,
+  };
+
+  const openFile = useCallback(
+    (rawPath: string) => {
+      const clean = normalizePath(rawPath);
+      if (allTabPaths.includes(clean)) setActiveEditorTab(clean);
+    },
+    [allTabPaths]
+  );
+
+  const setFileContentDirect = useCallback(
+    (cleanPath: string, content: string) => {
+      if (cleanPath === parsed.entryFilename) handleCodeChange(content);
+    },
+    [parsed.entryFilename, handleCodeChange]
+  );
+
+  const noopPath = useCallback((_path: string) => {}, []);
+
+  const executeCustomCommand = useCallback(
+    async (rawCmd: string): Promise<{ exitCode: number; output: string }> => {
+      const cmd = rawCmd.trim().toLowerCase();
+      const mode: "run" | "sample-test" | "attempt" =
+        cmd.includes("attempt") && hasTests
+          ? "attempt"
+          : cmd.includes("test") && hasTests
+            ? "sample-test"
+            : "run";
+      const execResult = await execute(mode);
+      if (!execResult) return { exitCode: 1, output: "Runner is busy." };
+      const summary =
+        execResult.mode !== "run" && execResult.tests.length > 0
+          ? `${execResult.passedCount}/${execResult.tests.length} tests passed\n${execResult.stdout}`
+          : execResult.stdout;
+      return {
+        exitCode: execResult.exitCode,
+        output: execResult.error ? `${execResult.error}\n${summary}` : summary,
+      };
+    },
+    [execute, hasTests]
+  );
+
+  const setRemoteOutputTab = useCallback((tab: "console" | "preview" | "api") => {
+    setOutputView(tab === "console" ? "console" : "results");
+  }, []);
+
+  const ai = useWorkspaceAiAgent({
+    projectId: `${resourceId}:${sectionId}`,
+    projectTitle: title,
+    activeFile: activeEditorTab,
+    workspaceRef,
+    editorRef,
+    wcSyncTimerRef,
+    normalizePath,
+    openFile,
+    createFilePath: noopPath,
+    createFolderPath: noopPath,
+    setFileContentDirect,
+    deleteFile: noopPath,
+    deleteFolder: noopPath,
+    executeCustomCommand,
+    setOutputTab: setRemoteOutputTab,
+  });
+
+  const clearConsole = useCallback(() => {
+    clearStreamingOutput();
+    setResult(null);
+  }, [clearStreamingOutput]);
+
+  const remoteStateRef = useRef({
+    projectId: sectionId,
+    projectTitle: title,
+    projects: availableChallenges ?? [{ id: sectionId, title }],
+    files: allTabPaths,
+    activeFile: activeEditorTab,
+    phase: runnerStatus,
+    rightTab: outputView === "console" ? "console" : "instructions",
+    ai: ai.aiState,
+    agent: ai.agentState,
+  });
+  remoteStateRef.current = {
+    projectId: sectionId,
+    projectTitle: title,
+    projects: availableChallenges ?? [{ id: sectionId, title }],
+    files: allTabPaths,
+    activeFile: activeEditorTab,
+    phase: runnerStatus,
+    rightTab: outputView === "console" ? "console" : "instructions",
+    ai: ai.aiState,
+    agent: ai.agentState,
+  };
+
+  useEffect(() => {
+    registerEditorController({
+      getState: () => ({
+        active: true,
+        projectId: remoteStateRef.current.projectId,
+        projectTitle: remoteStateRef.current.projectTitle,
+        projects: remoteStateRef.current.projects,
+        files: remoteStateRef.current.files,
+        activeFile: remoteStateRef.current.activeFile,
+        phase: remoteStateRef.current.phase,
+        rightTab: remoteStateRef.current.rightTab,
+        ai: remoteStateRef.current.ai,
+        agent: remoteStateRef.current.agent,
+      }),
+      selectProject: onSelectChallenge,
+      openFile,
+      run: handlePrimaryShortcut,
+      runCommand: (cmd) => void executeCustomCommand(cmd),
+      stop: () => {},
+      clearConsole,
+      setTab: (tab) => {
+        if (tab === "instructions") {
+          setLeftCollapsed(false);
+          setLeftTab("instructions");
+        } else if (tab === "console") {
+          setOutputView("console");
+        } else {
+          setOutputView("results");
+        }
+      },
+      aiPrompt: ai.handleAiPrompt,
+      aiPause: ai.handlePauseAnyAi,
+      aiResume: ai.handleResumeAnyAi,
+      aiStop: ai.handleStopAnyAi,
+      aiFinish: ai.handleFinishAnyAi,
+      agentChat: (msg, liveType, wpm) => void ai.handleAgentChat(msg, liveType, wpm),
+      agentClear: ai.handleAgentClear,
+      agentStop: ai.handleAgentStop,
+    });
+    return () => registerEditorController(null);
+  }, [
+    registerEditorController,
+    onSelectChallenge,
+    openFile,
+    handlePrimaryShortcut,
+    executeCustomCommand,
+    clearConsole,
+    ai.handleAiPrompt,
+    ai.handlePauseAnyAi,
+    ai.handleResumeAnyAi,
+    ai.handleStopAnyAi,
+    ai.handleFinishAnyAi,
+    ai.handleAgentChat,
+    ai.handleAgentClear,
+    ai.handleAgentStop,
+  ]);
+
+  useEffect(() => {
+    notifyEditorStateChanged();
+  }, [
+    resourceId,
+    sectionId,
+    title,
+    availableChallenges,
+    allTabPaths,
+    activeEditorTab,
+    runnerStatus,
+    outputView,
+    ai.aiState,
+    ai.agentState,
+    notifyEditorStateChanged,
+  ]);
 
   const activeMountedFile = useMemo(
     () => (activeEditorTab === parsed.entryFilename ? null : parsed.files.find((f) => f.path === activeEditorTab) ?? null),
@@ -336,6 +530,7 @@ export function ChallengeWorkspace({
 
         <div className="min-h-[280px] flex-1 overflow-auto">
           <CodeMirrorEditor
+            ref={editorRef}
             value={activeEditorValue}
             onChange={isViewingReadOnlyFile ? undefined : handleCodeChange}
             language={activeEditorLanguage}

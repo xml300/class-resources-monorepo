@@ -389,6 +389,13 @@ export function ExerciseDetailPage() {
                 onPassed={() => markComplete(activeSection.id)}
                 onNextChallenge={nextSection ? () => goToSlide(activeSlideIndex + 1) : undefined}
                 nextChallengeTitle={nextSection?.title}
+                availableChallenges={sections
+                  .filter((s) => !s.isOverview)
+                  .map((s) => ({ id: s.id, title: s.title }))}
+                onSelectChallenge={(targetSectionId) => {
+                  const idx = sections.findIndex((s) => s.id === targetSectionId);
+                  if (idx !== -1) goToSlide(idx);
+                }}
               />
             )}
           </div>

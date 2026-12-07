@@ -3,10 +3,14 @@ import { and, asc, eq, isNotNull, lte } from "drizzle-orm";
 import type { ResourceType } from "@repo/shared";
 import { db } from "../db/index.js";
 import { resourceFiles, resources } from "../db/schema.js";
+import { isGithubRepoUrl } from "../lib/githubUrl.js";
 import {
   createDayUnlockChecker,
+  formatPullResult,
   parseDayFilters,
 } from "../lib/routeHelpers.js";
+import { createRateLimiter } from "../middleware/rateLimit.js";
+import { pullFilesFromGithub } from "../services/githubPull.js";
 
 const DAY_VISIBILITY_COLUMNS = {
   id: true,
@@ -15,6 +19,13 @@ const DAY_VISIBILITY_COLUMNS = {
   publishedAt: true,
   passwordHash: true,
 } as const;
+
+const githubPullLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  keyPrefix: "code-pull-github",
+  message: "Too many GitHub pull requests. Please wait a moment and try again.",
+});
 
 function createTypedResourceRouter(opts: {
   type: ResourceType;
@@ -116,6 +127,78 @@ export const codeRouter = createTypedResourceRouter({
   type: "CODE",
   notFoundLabel: "Code resource",
   includeFiles: true,
+});
+
+codeRouter.post("/:id/pull-github", githubPullLimiter, async (req, res, next) => {
+  try {
+    const now = new Date();
+    const isUnlocked = createDayUnlockChecker(req);
+    const row = await db.query.resources.findFirst({
+      where: and(
+        eq(resources.id, req.params.id),
+        eq(resources.type, "CODE"),
+        isNotNull(resources.publishedAt),
+        lte(resources.publishedAt, now)
+      ),
+      with: { day: { columns: DAY_VISIBILITY_COLUMNS } },
+    });
+
+    if (!row?.day?.publishedAt || row.day.publishedAt > now || !isUnlocked(row.day)) {
+      return void res.status(404).json({ error: "Code resource not found" });
+    }
+
+    const linkedRepoUrl = row.githubRepoUrl?.trim()
+      ? row.githubRepoUrl.trim()
+      : isGithubRepoUrl(row.url)
+        ? row.url!.trim()
+        : null;
+
+    if (!linkedRepoUrl) {
+      return void res.status(400).json({ error: "This code resource is not linked to a GitHub repository." });
+    }
+
+    const pulled = await pullFilesFromGithub({
+      repoUrl: linkedRepoUrl,
+      branch: row.githubBranch ?? undefined,
+      targetPath: row.githubPath ?? undefined,
+    });
+    const nextRunCommand = row.runCommand || pulled.suggestedRunCommand;
+
+    const { updatedRow, savedFiles } = await db.transaction(async (tx) => {
+      await tx.delete(resourceFiles).where(eq(resourceFiles.resourceId, row.id));
+      const insertedFiles = await tx
+        .insert(resourceFiles)
+        .values(pulled.files.map((f) => ({ resourceId: row.id, ...f })))
+        .returning();
+      const [updated] = await tx
+        .update(resources)
+        .set({
+          runCommand: nextRunCommand,
+          githubRepoUrl: pulled.repoUrl,
+          githubBranch: pulled.branch,
+          githubPath: pulled.targetPath,
+          githubCommitSha: pulled.commitSha,
+          githubPushedAt: new Date(pulled.pulledAt),
+          updatedAt: new Date(),
+        })
+        .where(eq(resources.id, row.id))
+        .returning();
+      insertedFiles.sort((a, b) => a.path.localeCompare(b.path));
+      return { updatedRow: updated, savedFiles: insertedFiles };
+    });
+
+    res.json({
+      resource: {
+        ...updatedRow,
+        fileCount: savedFiles.length,
+        files: savedFiles,
+        day: { id: row.day.id, dayNumber: row.day.dayNumber, title: row.day.title },
+      },
+      pull: formatPullResult(row.id, pulled, nextRunCommand),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export const exercisesRouter = createTypedResourceRouter({

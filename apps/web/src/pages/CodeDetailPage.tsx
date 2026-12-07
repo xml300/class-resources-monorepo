@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Code2,
+  DownloadCloud,
   ExternalLink,
   FileCode2,
   FolderCode,
+  RefreshCw,
 } from "lucide-react";
 import {
   CODE_LANGUAGE_LABELS,
@@ -13,6 +15,7 @@ import {
   type ResourceWithDayDTO,
 } from "@repo/shared";
 import { api } from "../lib/api";
+import { isGithubRepoUrl } from "../lib/resourceUtils";
 import { useDays } from "../context/DaysContext";
 import { CodeBlock } from "../components/CodeBlock";
 import { CodeFolderWorkspace } from "../components/CodeFolderWorkspace";
@@ -28,12 +31,15 @@ function isFetchableCodeUrl(url: string | null): boolean {
 
 export function CodeDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { closeSidebar } = useStudentSidebar();
   const { syncActiveDayNumber } = useDays();
   const [resource, setResource] = useState<ResourceWithDayDTO | null>(null);
   const [allCode, setAllCode] = useState<ResourceWithDayDTO[]>([]);
   const [fetchedCode, setFetchedCode] = useState<string | null>(null);
   const [fetchingRemote, setFetchingRemote] = useState(false);
+  const [pullingGithub, setPullingGithub] = useState(false);
+  const [pullError, setPullError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,6 +51,7 @@ export function CodeDetailPage() {
         setLoading(true);
         setError(null);
         setFetchedCode(null);
+        setPullError(null);
         const detail = await api.getPublicCodeResource(id);
         if (!active) return;
         setResource(detail);
@@ -77,6 +84,34 @@ export function CodeDetailPage() {
     return () => { active = false; };
   }, [id, syncActiveDayNumber]);
 
+  const availableCodeWorkspaces = useMemo(() => {
+    const folders = allCode
+      .filter((item) => (item.fileCount ?? 0) > 0 || item.id === resource?.id)
+      .map((item) => ({ id: item.id, title: item.title }));
+    return folders.length > 0 ? folders : resource ? [{ id: resource.id, title: resource.title }] : [];
+  }, [allCode, resource]);
+
+  const handleSelectResource = useCallback(
+    (targetId: string) => {
+      if (targetId && targetId !== id) navigate(`/code/${targetId}`);
+    },
+    [id, navigate]
+  );
+
+  const handlePullExternalGithub = useCallback(async () => {
+    if (!resource || pullingGithub) return;
+    setPullingGithub(true);
+    setPullError(null);
+    try {
+      const res = await api.pullPublicCodeFromGithub(resource.id);
+      setResource(res.resource);
+    } catch (err) {
+      setPullError(err instanceof Error ? err.message : "Failed to pull repository from GitHub");
+    } finally {
+      setPullingGithub(false);
+    }
+  }, [resource, pullingGithub]);
+
   if (loading || error || !resource) {
     return (
       <PageState
@@ -100,6 +135,7 @@ export function CodeDetailPage() {
     (resource.url?.startsWith("/uploads/")
       ? resource.url.split("/").pop()?.replace(/^\d+-/, "") ?? null
       : null);
+  const canPullGithubLink = Boolean(resource.githubRepoUrl || isGithubRepoUrl(resource.url));
 
   return (
     <div className="space-y-6">
@@ -230,7 +266,13 @@ export function CodeDetailPage() {
 
       {/* Code Viewer */}
       {isCodeFolder ? (
-        <CodeFolderWorkspace resource={resource} files={folderFiles} />
+        <CodeFolderWorkspace
+          resource={resource}
+          files={folderFiles}
+          availableResources={availableCodeWorkspaces}
+          onSelectResource={handleSelectResource}
+          onResourceUpdated={setResource}
+        />
       ) : fetchingRemote ? (
         <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-12 text-sm text-zinc-400">
           <div className="h-5 w-5 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
@@ -254,17 +296,43 @@ export function CodeDetailPage() {
           <p className="mt-1 text-sm text-zinc-400">
             This code resource links to an external repository or file.
           </p>
-          {resource.url && (
-            <a
-              href={resource.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-50 transition hover:bg-emerald-700"
-            >
-              <ExternalLink className="h-4 w-4" />
-              Open Code Link
-            </a>
+          {pullError && (
+            <p className="mx-auto mt-3 max-w-md rounded-xl border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+              {pullError}
+            </p>
           )}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            {canPullGithubLink && (
+              <button
+                type="button"
+                disabled={pullingGithub}
+                onClick={() => void handlePullExternalGithub()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-50 transition hover:bg-emerald-600 disabled:opacity-50"
+              >
+                {pullingGithub ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <DownloadCloud className="h-4 w-4" />
+                )}
+                {pullingGithub ? "Pulling from GitHub..." : "Pull into Workspace"}
+              </button>
+            )}
+            {resource.url && (
+              <a
+                href={resource.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                  canPullGithubLink
+                    ? "border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-emerald-700 hover:text-emerald-300"
+                    : "bg-emerald-800 text-emerald-50 hover:bg-emerald-700"
+                }`}
+              >
+                <ExternalLink className="h-4 w-4" />
+                Open Code Link
+              </a>
+            )}
+          </div>
         </div>
       )}
     </div>

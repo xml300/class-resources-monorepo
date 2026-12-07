@@ -75,7 +75,7 @@ export function parseGithubRepoUrl(rawInput: string): ParsedGithubRepo {
   let branch: string | undefined;
   let subpath: string | undefined;
 
-  if (segments[2] === "tree" && segments.length >= 4) {
+  if ((segments[2] === "tree" || segments[2] === "blob") && segments.length >= 4) {
     branch = decodeURIComponent(segments[3]);
     if (segments.length > 4) {
       subpath = segments
@@ -92,6 +92,16 @@ export function parseGithubRepoUrl(rawInput: string): ParsedGithubRepo {
     subpath,
     canonicalRepoUrl: `https://github.com/${owner}/${repo}`,
   };
+}
+
+export function isGithubRepoUrl(rawInput: string | null | undefined): boolean {
+  if (!rawInput?.trim()) return false;
+  try {
+    parseGithubRepoUrl(rawInput);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isValidGithubSegment(value: string): boolean {

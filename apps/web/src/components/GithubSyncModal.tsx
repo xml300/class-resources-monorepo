@@ -8,6 +8,7 @@ import type {
 } from "@repo/shared";
 import { api } from "../lib/api";
 import { slugifyFolderName } from "../lib/folderUpload";
+import { isGithubRepoUrl } from "../lib/resourceUtils";
 import { AdminAlert, AdminButton, AdminModal, adminInputClass, adminLabelClass } from "./admin/AdminUI";
 
 export type GithubSyncModalProps =
@@ -38,7 +39,12 @@ export function GithubSyncModal(props: GithubSyncModalProps) {
   const defaultSlug = resource ? slugifyFolderName(resource.title) || "code-folder" : "";
   const [title, setTitle] = useState(resource?.title ?? "");
   const [description, setDescription] = useState(resource?.description ?? "");
-  const [repoUrl, setRepoUrl] = useState(resource?.githubRepoUrl ?? githubStatus?.defaultRepoUrl ?? "");
+  const [repoUrl, setRepoUrl] = useState(
+    resource?.githubRepoUrl ??
+      (isGithubRepoUrl(resource?.url) ? resource!.url! : null) ??
+      githubStatus?.defaultRepoUrl ??
+      ""
+  );
   const [branch, setBranch] = useState(resource?.githubBranch ?? githubStatus?.defaultBranch ?? "main");
   const [targetPath, setTargetPath] = useState(
     resource?.githubPath ??

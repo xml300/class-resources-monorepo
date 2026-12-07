@@ -1,24 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileCode2,
+  Check, ChevronDown, ChevronRight, Copy, Download, DownloadCloud, ExternalLink, FileCode2,
   Folder, FolderOpen, GitBranch, Globe, Play, RefreshCw, RotateCcw, Square,
   Terminal, Trash2, Zap,
 } from "lucide-react";
 import { inferCodeLanguage, type ResourceFileDTO, type ResourceWithDayDTO } from "@repo/shared";
 import { ApiPreviewPanel } from "./ApiPreviewPanel";
-import { CodeMirrorEditor } from "./CodeMirrorEditor";
+import { CodeMirrorEditor, type CodeMirrorEditorHandle } from "./CodeMirrorEditor";
+import { useWebRtcHost } from "../context/WebRtcHostContext";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { useProjectRunner } from "../hooks/useProjectRunner";
+import { useWorkspaceAiAgent } from "../hooks/useWorkspaceAiAgent";
+import { api } from "../lib/api";
 import { buildFileTree, collectAllDirs, type TreeNode } from "../lib/fileTree";
 import { suggestRunCommand } from "../lib/folderUpload";
-import { updateMountedProjectFile } from "../lib/projectWebContainer";
-import { buildGithubFolderUrl } from "../lib/resourceUtils";
+import {
+  deleteMountedProjectPath,
+  runCommandInProjectWebContainer,
+  updateMountedProjectFile,
+} from "../lib/projectWebContainer";
+import { buildGithubFolderUrl, isGithubRepoUrl } from "../lib/resourceUtils";
 import { triggerZipDownload } from "../lib/zipDownload";
 
 interface CodeFolderWorkspaceProps {
   resource: ResourceWithDayDTO;
   files: ResourceFileDTO[];
+  availableResources?: Array<{ id: string; title: string }>;
+  onSelectResource?: (resourceId: string) => void;
+  onResourceUpdated?: (updated: ResourceWithDayDTO) => void;
 }
+
+interface LocalCodeFile {
+  path: string;
+  content: string;
+  language?: string | null;
+}
+
+const normalizePath = (raw: string) =>
+  raw.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/").replace(/\/$/, "");
 
 const PREFERRED_ENTRY_FILES = [
   "src/App.tsx", "src/App.jsx", "src/index.ts", "src/index.js", "src/main.ts", "src/main.js",
@@ -26,15 +45,26 @@ const PREFERRED_ENTRY_FILES = [
   "index.html", "README.md", "package.json",
 ];
 
-function pickInitialFile(files: ResourceFileDTO[]): string {
+function pickInitialFile(files: Array<{ path: string }>): string {
   for (const candidate of PREFERRED_ENTRY_FILES) {
     if (files.some((f) => f.path === candidate)) return candidate;
   }
   return files[0]?.path ?? "";
 }
 
-export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProps) {
-  const [editedMap, setEditedMap] = useState<Record<string, string>>({});
+export function CodeFolderWorkspace({
+  resource,
+  files,
+  availableResources,
+  onSelectResource,
+  onResourceUpdated,
+}: CodeFolderWorkspaceProps) {
+  const { registerEditorController, notifyEditorStateChanged } = useWebRtcHost();
+
+  const [localFiles, setLocalFiles] = useState<LocalCodeFile[]>(() =>
+    files.map((f) => ({ path: f.path, content: f.content, language: f.language }))
+  );
+  const [localFolders, setLocalFolders] = useState<string[]>([]);
   const [activePath, setActivePath] = useState(() => pickInitialFile(files));
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() =>
     collectAllDirs(files.map((f) => f.path))
@@ -49,27 +79,37 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
   const [previewPath, setPreviewPath] = useState("/");
   const [previewPathInput, setPreviewPathInput] = useState("/");
   const [bottomTab, setBottomTab] = useState<"console" | "preview" | "api">("console");
+  const [pullingGithub, setPullingGithub] = useState(false);
+  const [pullFeedback, setPullFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
 
   const fileCopy = useCopyFeedback(1500);
   const cloneCopy = useCopyFeedback(1800);
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
   const wcSyncTimerRef = useRef<number | null>(null);
-
-  const currentFiles = useMemo(
-    () => files.map((f) => ({ path: f.path, content: editedMap[f.path] ?? f.content, language: f.language })),
-    [files, editedMap]
-  );
+  const runningCommandRef = useRef(false);
+  const workspaceRef = useRef({
+    files: localFiles,
+    folders: localFolders,
+    activeFile: activePath || null,
+  });
+  workspaceRef.current = {
+    files: localFiles,
+    folders: localFolders,
+    activeFile: activePath || null,
+  };
 
   const runner = useProjectRunner({
     contextKey: resource.id,
-    files: currentFiles,
+    files: localFiles,
     onServerReady: (_server, isFirst, likelyApi) => {
       if (isFirst) setBottomTab(likelyApi ? "api" : "preview");
     },
   });
 
   useEffect(() => {
-    setEditedMap({});
-    setActivePath(pickInitialFile(files));
+    setLocalFiles(files.map((f) => ({ path: f.path, content: f.content, language: f.language })));
+    setLocalFolders([]);
+    setActivePath((prev) => (files.some((f) => f.path === prev) ? prev : pickInitialFile(files)));
     setExpandedDirs(collectAllDirs(files.map((f) => f.path)));
     setRunCommand(defaultRunCmd);
     setPreviewPath("/");
@@ -77,6 +117,10 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
     setBottomTab("console");
     runner.resetRunnerState();
   }, [resource.id, files, defaultRunCmd, runner.resetRunnerState]);
+
+  useEffect(() => {
+    setPullFeedback(null);
+  }, [resource.id]);
 
   useEffect(
     () => () => {
@@ -86,13 +130,30 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
   );
 
   const originalMap = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
-  const tree = useMemo(() => buildFileTree(files.map((f) => f.path)), [files]);
-  const activeFile = currentFiles.find((f) => f.path === activePath) ?? currentFiles[0] ?? null;
-  const hasEdits = Object.keys(editedMap).length > 0;
+  const tree = useMemo(
+    () => buildFileTree(localFiles.map((f) => f.path), localFolders),
+    [localFiles, localFolders]
+  );
+  const activeFile = localFiles.find((f) => f.path === activePath) ?? localFiles[0] ?? null;
 
+  const modifiedPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of localFiles) {
+      const orig = originalMap.get(f.path);
+      if (!orig || orig.content !== f.content) set.add(f.path);
+    }
+    return set;
+  }, [localFiles, originalMap]);
+
+  const hasEdits =
+    modifiedPaths.size > 0 || localFiles.length !== files.length || localFolders.length > 0;
+
+  const isGithubLinked = Boolean(resource.githubRepoUrl || isGithubRepoUrl(resource.url));
   const githubFolderUrl = useMemo(
-    () => buildGithubFolderUrl(resource.githubRepoUrl, resource.githubBranch, resource.githubPath),
-    [resource.githubRepoUrl, resource.githubBranch, resource.githubPath]
+    () =>
+      buildGithubFolderUrl(resource.githubRepoUrl, resource.githubBranch, resource.githubPath) ??
+      (isGithubRepoUrl(resource.url) ? resource.url : null),
+    [resource.githubRepoUrl, resource.githubBranch, resource.githubPath, resource.url]
   );
 
   const previewUrl = runner.activeServer?.url ?? null;
@@ -104,38 +165,295 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
     return p === "/" ? base : `${base}${p}`;
   }, [previewUrl, previewPath]);
 
+  const expandParents = useCallback((cleanPath: string) => {
+    const parts = cleanPath.split("/");
+    if (parts.length <= 1) return;
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        next.add(acc);
+      }
+      return next;
+    });
+  }, []);
+
+  const openFile = useCallback(
+    (rawPath: string) => {
+      const clean = normalizePath(rawPath);
+      if (!clean) return;
+      expandParents(clean);
+      setActivePath(clean);
+    },
+    [expandParents]
+  );
+
+  const setFileContentDirect = useCallback((cleanPath: string, content: string) => {
+    setLocalFiles((prev) => prev.map((f) => (f.path === cleanPath ? { ...f, content } : f)));
+  }, []);
+
+  const createFolderPath = useCallback((rawPath: string) => {
+    const clean = normalizePath(rawPath);
+    if (!clean) return;
+    setLocalFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      let acc = "";
+      for (const seg of clean.split("/")) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        next.add(acc);
+      }
+      return next;
+    });
+  }, []);
+
+  const createFilePath = useCallback(
+    (rawPath: string) => {
+      const clean = normalizePath(rawPath);
+      if (!clean) return;
+      let createdNew = false;
+      setLocalFiles((prev) => {
+        if (prev.some((f) => f.path === clean)) return prev;
+        createdNew = true;
+        return [...prev, { path: clean, content: "", language: inferCodeLanguage(clean, null) }];
+      });
+      if (createdNew) void updateMountedProjectFile(clean, "");
+      expandParents(clean);
+      setActivePath(clean);
+    },
+    [expandParents]
+  );
+
+  const deleteFile = useCallback((path: string) => {
+    setLocalFiles((prev) => {
+      const next = prev.filter((f) => f.path !== path);
+      setActivePath((cur) => (cur === path ? next[0]?.path ?? "" : cur));
+      return next;
+    });
+    void deleteMountedProjectPath(path);
+  }, []);
+
+  const deleteFolder = useCallback((folderPath: string) => {
+    const prefix = `${folderPath}/`;
+    const keep = (p: string) => p !== folderPath && !p.startsWith(prefix);
+    setLocalFiles((prev) => {
+      const next = prev.filter((f) => keep(f.path));
+      setActivePath((cur) => (cur && !keep(cur) ? next[0]?.path ?? "" : cur));
+      return next;
+    });
+    setLocalFolders((prev) => prev.filter(keep));
+    void deleteMountedProjectPath(folderPath);
+  }, []);
+
+  const executeCustomCommand = useCallback(
+    async (rawCmd: string): Promise<{ exitCode: number; output: string }> => {
+      const cmd = rawCmd.trim();
+      if (!cmd) return { exitCode: 1, output: "Empty command" };
+      if (!runner.wcSupport.supported) return { exitCode: 1, output: "WebContainer is not supported in this browser." };
+      if (runningCommandRef.current) return { exitCode: 1, output: "Another command is already running." };
+
+      runningCommandRef.current = true;
+      setBottomTab("console");
+      let captured = "";
+      try {
+        const { exitCode, updatedPackageJson } = await runCommandInProjectWebContainer(
+          workspaceRef.current.files,
+          cmd,
+          (chunk) => {
+            captured += chunk;
+            runner.appendConsole(chunk);
+          }
+        );
+        if (updatedPackageJson) {
+          setLocalFiles((prev) =>
+            prev.some((f) => f.path === "package.json")
+              ? prev.map((f) => (f.path === "package.json" ? { ...f, content: updatedPackageJson } : f))
+              : [...prev, { path: "package.json", content: updatedPackageJson, language: "json" }]
+          );
+        }
+        runner.appendConsole(`[Exit code ${exitCode}]\n`);
+        return { exitCode, output: captured };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Command failed";
+        runner.appendConsole(`Error: ${msg}\n`);
+        return { exitCode: 1, output: `${captured}\nError: ${msg}` };
+      } finally {
+        runningCommandRef.current = false;
+      }
+    },
+    [runner.wcSupport.supported, runner.appendConsole]
+  );
+
+  const ai = useWorkspaceAiAgent({
+    projectId: resource.id,
+    projectTitle: resource.title,
+    activeFile: activePath || null,
+    workspaceRef,
+    editorRef,
+    wcSyncTimerRef,
+    normalizePath,
+    openFile,
+    createFilePath,
+    createFolderPath,
+    setFileContentDirect,
+    deleteFile,
+    deleteFolder,
+    executeCustomCommand,
+    setOutputTab: setBottomTab,
+  });
+
   const handleEditorChange = useCallback(
     (nextVal: string) => {
       if (!activeFile) return;
       const path = activeFile.path;
-      const orig = originalMap.get(path)?.content ?? "";
-      setEditedMap((prev) => {
-        if (nextVal === orig) {
-          if (!(path in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[path];
-          return copy;
-        }
-        return { ...prev, [path]: nextVal };
-      });
+      setFileContentDirect(path, nextVal);
       if (wcSyncTimerRef.current !== null) window.clearTimeout(wcSyncTimerRef.current);
       wcSyncTimerRef.current = window.setTimeout(() => {
         wcSyncTimerRef.current = null;
         void updateMountedProjectFile(path, nextVal);
-      }, 250);
+      }, ai.aiStreamRef.current ? 400 : 250);
     },
-    [activeFile, originalMap]
+    [activeFile, setFileContentDirect, ai.aiStreamRef]
   );
 
   const handleRun = useCallback(() => {
     setBottomTab("console");
-    void runner.run(currentFiles, runCommand.trim() || defaultRunCmd);
-  }, [runner, currentFiles, runCommand, defaultRunCmd]);
+    void runner.run(workspaceRef.current.files, runCommand.trim() || defaultRunCmd);
+  }, [runner, runCommand, defaultRunCmd]);
 
   const handleReset = () => {
-    setEditedMap({});
+    setLocalFiles(files.map((f) => ({ path: f.path, content: f.content, language: f.language })));
+    setLocalFolders([]);
     for (const f of files) void updateMountedProjectFile(f.path, f.content);
   };
+
+  const handlePullGithub = useCallback(async () => {
+    if (pullingGithub || !isGithubLinked) return;
+    setPullingGithub(true);
+    setPullFeedback(null);
+    try {
+      const res = await api.pullPublicCodeFromGithub(resource.id);
+      onResourceUpdated?.(res.resource);
+      const nextFiles = (res.resource.files ?? []).map((f) => ({
+        path: f.path,
+        content: f.content,
+        language: f.language,
+      }));
+      if (nextFiles.length > 0) {
+        setLocalFiles(nextFiles);
+        setLocalFolders([]);
+        for (const f of nextFiles) void updateMountedProjectFile(f.path, f.content);
+      }
+      setPullFeedback({
+        tone: "success",
+        message: `Pulled ${res.pull.filesPulled} ${res.pull.filesPulled === 1 ? "file" : "files"} from ${res.pull.branch} (${res.pull.commitSha.slice(0, 7)})`,
+      });
+    } catch (err) {
+      setPullFeedback({
+        tone: "error",
+        message: err instanceof Error ? err.message : "Failed to pull latest code from GitHub",
+      });
+    } finally {
+      setPullingGithub(false);
+    }
+  }, [pullingGithub, isGithubLinked, resource.id, onResourceUpdated]);
+
+  const filePathsKey = useMemo(() => localFiles.map((f) => f.path).join("\n"), [localFiles]);
+  const remoteStateRef = useRef({
+    projectId: resource.id,
+    projectTitle: resource.title,
+    projects: availableResources ?? [{ id: resource.id, title: resource.title }],
+    files: localFiles.map((f) => f.path),
+    activeFile: activePath || null,
+    phase: runner.phase,
+    rightTab: bottomTab,
+    ai: ai.aiState,
+    agent: ai.agentState,
+  });
+  remoteStateRef.current = {
+    projectId: resource.id,
+    projectTitle: resource.title,
+    projects: availableResources ?? [{ id: resource.id, title: resource.title }],
+    files: localFiles.map((f) => f.path),
+    activeFile: activePath || null,
+    phase: runner.phase,
+    rightTab: bottomTab,
+    ai: ai.aiState,
+    agent: ai.agentState,
+  };
+
+  useEffect(() => {
+    registerEditorController({
+      getState: () => ({
+        active: true,
+        projectId: remoteStateRef.current.projectId,
+        projectTitle: remoteStateRef.current.projectTitle,
+        projects: remoteStateRef.current.projects,
+        files: remoteStateRef.current.files,
+        activeFile: remoteStateRef.current.activeFile,
+        phase: remoteStateRef.current.phase,
+        rightTab: remoteStateRef.current.rightTab,
+        ai: remoteStateRef.current.ai,
+        agent: remoteStateRef.current.agent,
+      }),
+      selectProject: onSelectResource,
+      openFile,
+      createFile: createFilePath,
+      createFolder: createFolderPath,
+      run: handleRun,
+      runCommand: (cmd) => void executeCustomCommand(cmd),
+      stop: () => void runner.stop(),
+      clearConsole: runner.clearConsole,
+      setTab: (tab) => {
+        if (tab === "console" || tab === "preview" || tab === "api") {
+          setBottomTab(tab);
+        }
+      },
+      aiPrompt: ai.handleAiPrompt,
+      aiPause: ai.handlePauseAnyAi,
+      aiResume: ai.handleResumeAnyAi,
+      aiStop: ai.handleStopAnyAi,
+      aiFinish: ai.handleFinishAnyAi,
+      agentChat: (msg, liveType, wpm) => void ai.handleAgentChat(msg, liveType, wpm),
+      agentClear: ai.handleAgentClear,
+      agentStop: ai.handleAgentStop,
+    });
+    return () => registerEditorController(null);
+  }, [
+    registerEditorController,
+    onSelectResource,
+    openFile,
+    createFilePath,
+    createFolderPath,
+    handleRun,
+    executeCustomCommand,
+    runner.stop,
+    runner.clearConsole,
+    ai.handleAiPrompt,
+    ai.handlePauseAnyAi,
+    ai.handleResumeAnyAi,
+    ai.handleStopAnyAi,
+    ai.handleFinishAnyAi,
+    ai.handleAgentChat,
+    ai.handleAgentClear,
+    ai.handleAgentStop,
+  ]);
+
+  useEffect(() => {
+    notifyEditorStateChanged();
+  }, [
+    resource.id,
+    resource.title,
+    availableResources,
+    filePathsKey,
+    activePath,
+    runner.phase,
+    bottomTab,
+    ai.aiState,
+    ai.agentState,
+    notifyEditorStateChanged,
+  ]);
 
   const toggleDir = (dirPath: string) => {
     setExpandedDirs((prev) => {
@@ -168,7 +486,7 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
       }
 
       const isActive = activeFile?.path === node.path;
-      const isModified = node.path in editedMap;
+      const isModified = modifiedPaths.has(node.path);
       return (
         <button
           key={`file:${node.path}`}
@@ -239,6 +557,22 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isGithubLinked && (
+            <button
+              type="button"
+              disabled={pullingGithub}
+              onClick={() => void handlePullGithub()}
+              title="Pull latest commit from linked GitHub repository"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/70 bg-emerald-950/50 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:border-emerald-600 hover:bg-emerald-900/60 disabled:opacity-50"
+            >
+              {pullingGithub ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+              ) : (
+                <DownloadCloud className="h-3.5 w-3.5 text-emerald-400" />
+              )}
+              {pullingGithub ? "Pulling..." : "Pull Latest"}
+            </button>
+          )}
           {githubFolderUrl && (
             <>
               <a
@@ -251,18 +585,20 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
                 View on GitHub
                 <ExternalLink className="h-3 w-3 opacity-70" />
               </a>
-              <button
-                type="button"
-                onClick={() => resource.githubRepoUrl && void cloneCopy.copy(`git clone ${resource.githubRepoUrl}.git`)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
-              >
-                {cloneCopy.copied ? <><Check className="h-3.5 w-3.5 text-emerald-400" />Copied Clone</> : <><Copy className="h-3.5 w-3.5" />Copy Clone</>}
-              </button>
+              {resource.githubRepoUrl && (
+                <button
+                  type="button"
+                  onClick={() => resource.githubRepoUrl && void cloneCopy.copy(`git clone ${resource.githubRepoUrl}.git`)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
+                >
+                  {cloneCopy.copied ? <><Check className="h-3.5 w-3.5 text-emerald-400" />Copied Clone</> : <><Copy className="h-3.5 w-3.5" />Copy Clone</>}
+                </button>
+              )}
             </>
           )}
           <button
             type="button"
-            onClick={() => triggerZipDownload(resource.title, currentFiles.map((f) => ({ path: f.path, content: f.content })))}
+            onClick={() => triggerZipDownload(resource.title, localFiles.map((f) => ({ path: f.path, content: f.content })))}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-700 hover:text-emerald-300"
           >
             <Download className="h-3.5 w-3.5" />
@@ -270,6 +606,25 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
           </button>
         </div>
       </div>
+
+      {pullFeedback && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2 text-xs ${
+            pullFeedback.tone === "success"
+              ? "border-emerald-800/60 bg-emerald-950/40 text-emerald-200"
+              : "border-red-900/60 bg-red-950/40 text-red-200"
+          }`}
+        >
+          <span>{pullFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setPullFeedback(null)}
+            className="shrink-0 text-[11px] opacity-75 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {!runner.wcSupport.supported && (
         <div className="rounded-xl border border-amber-800/50 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
@@ -280,7 +635,7 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
       <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 lg:grid-cols-[240px_1fr]">
         <div className="max-h-64 overflow-y-auto border-b border-zinc-800 bg-zinc-900/60 p-2 lg:max-h-[480px] lg:border-r lg:border-b-0">
           <div className="mb-1.5 flex items-center justify-between px-2 py-1">
-            <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">Files ({files.length})</span>
+            <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">Files ({localFiles.length})</span>
           </div>
           <div className="space-y-0.5">{renderTree(tree)}</div>
         </div>
@@ -290,7 +645,7 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
             <div className="flex min-w-0 items-center gap-2">
               <FileCode2 className="h-4 w-4 shrink-0 text-emerald-400" />
               <span className="truncate font-mono text-xs text-zinc-200">{activeFile?.path || "No file selected"}</span>
-              {activeFile && activeFile.path in editedMap && (
+              {activeFile && modifiedPaths.has(activeFile.path) && (
                 <span className="rounded bg-amber-950/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">edited</span>
               )}
             </div>
@@ -305,6 +660,7 @@ export function CodeFolderWorkspace({ resource, files }: CodeFolderWorkspaceProp
           <div className="h-[420px] min-h-[320px] w-full">
             {activeFile && (
               <CodeMirrorEditor
+                ref={editorRef}
                 value={activeFile.content}
                 onChange={handleEditorChange}
                 language={inferCodeLanguage(activeFile.path, activeFile.language) ?? "plaintext"}

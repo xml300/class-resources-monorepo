@@ -40,6 +40,16 @@ describe("parseGithubRepoUrl", () => {
     assert.equal(parsed.subpath, "day-03/express-demo");
   });
 
+  it("extracts branch and subpath from /blob/ URLs", () => {
+    const parsed = parseGithubRepoUrl(
+      "https://github.com/xml300/my-demos/blob/dev/src/server.ts"
+    );
+    assert.equal(parsed.owner, "xml300");
+    assert.equal(parsed.repo, "my-demos");
+    assert.equal(parsed.branch, "dev");
+    assert.equal(parsed.subpath, "src/server.ts");
+  });
+
   it("supports owner/repo shorthand", () => {
     const parsed = parseGithubRepoUrl("xml300/my-demos");
     assert.equal(parsed.owner, "xml300");

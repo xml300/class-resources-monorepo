@@ -40,3 +40,16 @@ export function buildGithubFolderUrl(
   if (!cleanPath) return `${base}/tree/${br}`;
   return `${base}/tree/${br}/${cleanPath.split("/").map(encodeURIComponent).join("/")}`;
 }
+
+export function isGithubRepoUrl(url: string | null | undefined): boolean {
+  if (!url?.trim()) return false;
+  try {
+    const parsed = new URL(url.trim().startsWith("github.com/") ? `https://${url.trim()}` : url.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return false;
+    const segments = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    return segments.length >= 2;
+  } catch {
+    return false;
+  }
+}

@@ -118,6 +118,11 @@ export const api = {
   },
   getPublicCodeResource: (id: string) =>
     request<ResourceWithDayDTO>(`/api/code/${id}`),
+  pullPublicCodeFromGithub: (id: string) =>
+    request<{ resource: ResourceWithDayDTO; pull: PullFromGithubResultDTO }>(
+      `/api/code/${id}/pull-github`,
+      { method: "POST" }
+    ),
   getPublicMiniProjects: (params?: { day?: number; dayId?: string }) => {
     const qs = new URLSearchParams();
     if (params?.dayId) qs.set("dayId", params.dayId);
@@ -127,6 +132,15 @@ export const api = {
   },
   getPublicMiniProject: (id: string) =>
     request<MiniProjectDTO>(`/api/mini-projects/${id}`),
+  pullPublicMiniProjectStarter: (id: string) =>
+    request<{
+      files: Array<{ path: string; content: string }>;
+      commitSha: string;
+      branch: string;
+      folderUrl: string;
+      suggestedRunCommand: string | null;
+      pulledAt: string;
+    }>(`/api/mini-projects/${id}/pull-github`, { method: "POST" }),
   getPublicResource: (id: string) =>
     request<ResourceWithDayDTO>(`/api/resources/${id}`),
 

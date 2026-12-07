@@ -7,6 +7,7 @@ import {
   Code2,
   Columns2,
   Download,
+  DownloadCloud,
   ExternalLink,
   FileCode2,
   FilePlus,
@@ -38,6 +39,8 @@ import {
   runCommandInProjectWebContainer,
   updateMountedProjectFile,
 } from "../lib/projectWebContainer";
+import { api } from "../lib/api";
+import { isGithubRepoUrl } from "../lib/resourceUtils";
 import { triggerZipDownload } from "../lib/zipDownload";
 import { buildFileTree, type TreeNode } from "../lib/fileTree";
 import { useProjectRunner } from "../hooks/useProjectRunner";
@@ -58,6 +61,7 @@ export interface WorkspaceProject {
   title: string;
   summary?: string | null;
   instructions?: string | null;
+  starterRepoUrl?: string | null;
   tags?: string[];
   initialTemplate?: TemplateId;
   initialFiles?: WorkspaceFile[];
@@ -173,6 +177,9 @@ export function ProjectWorkspace({
   const [commandInput, setCommandInput] = useState("");
   const [runningCommand, setRunningCommand] = useState(false);
   const [outputTab, setOutputTab] = useState<"console" | "preview" | "api">("console");
+  const [pullingStarter, setPullingStarter] = useState(false);
+  const [pullStarterFeedback, setPullStarterFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
+  const hasGithubStarter = isGithubRepoUrl(project.starterRepoUrl);
 
   const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
   const wcSyncTimerRef = useRef<number | null>(null);
@@ -418,6 +425,39 @@ export function ProjectWorkspace({
     runner.resetRunnerState();
     setConfirmReset(false);
   };
+
+  const handlePullStarter = useCallback(async () => {
+    if (pullingStarter || !hasGithubStarter) return;
+    setPullingStarter(true);
+    setPullStarterFeedback(null);
+    try {
+      const res = await api.pullPublicMiniProjectStarter(project.id);
+      if (res.files.length > 0) {
+        void runner.stop();
+        const primary = res.files.find((f) => f.path !== "package.json")?.path ?? res.files[0].path;
+        setWorkspace((prev) => ({
+          ...prev,
+          files: res.files,
+          folders: [],
+          openTabs: [primary],
+          activeFile: primary,
+        }));
+        runner.resetRunnerState();
+        if (res.suggestedRunCommand) setSelectedRunCmd(res.suggestedRunCommand);
+        setPullStarterFeedback({
+          tone: "success",
+          message: `Pulled ${res.files.length} starter ${res.files.length === 1 ? "file" : "files"} from ${res.branch} (${res.commitSha.slice(0, 7)})`,
+        });
+      }
+    } catch (err) {
+      setPullStarterFeedback({
+        tone: "error",
+        message: err instanceof Error ? err.message : "Failed to pull starter repo from GitHub",
+      });
+    } finally {
+      setPullingStarter(false);
+    }
+  }, [pullingStarter, hasGithubStarter, project.id, runner]);
 
   const handleRun = useCallback(async () => {
     setOutputTab("console");
@@ -798,6 +838,22 @@ export function ProjectWorkspace({
             )}
           </div>
           <div className="flex items-center gap-1.5">
+            {hasGithubStarter && (
+              <button
+                type="button"
+                disabled={pullingStarter}
+                onClick={() => void handlePullStarter()}
+                title="Pull latest starter files from GitHub"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/70 bg-emerald-950/50 px-2.5 py-1 text-xs font-medium text-emerald-200 transition hover:border-emerald-600 hover:bg-emerald-900/60 disabled:opacity-50"
+              >
+                {pullingStarter ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <DownloadCloud className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                <span className="hidden sm:inline">{pullingStarter ? "Pulling..." : "Pull Starter"}</span>
+              </button>
+            )}
             {runner.isRunning ? (
               <button type="button" onClick={() => void runner.stop()} className="inline-flex items-center gap-1.5 rounded-lg border border-red-800/70 bg-red-950/80 px-3 py-1 text-xs font-semibold text-red-200 transition hover:bg-red-900/80">
                 <Square className="h-3 w-3 fill-current" />Stop
@@ -809,6 +865,25 @@ export function ProjectWorkspace({
             )}
           </div>
         </div>
+
+        {pullStarterFeedback && (
+          <div
+            className={`flex items-center justify-between gap-2 border-b px-3 py-1.5 text-xs ${
+              pullStarterFeedback.tone === "success"
+                ? "border-emerald-800/60 bg-emerald-950/40 text-emerald-200"
+                : "border-red-900/60 bg-red-950/40 text-red-200"
+            }`}
+          >
+            <span>{pullStarterFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setPullStarterFeedback(null)}
+              className="shrink-0 text-[11px] opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {!runner.wcSupport.supported && (
           <div className="flex items-start gap-2 border-b border-amber-800/60 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
