@@ -4,6 +4,8 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  Code2,
+  Columns2,
   Download,
   ExternalLink,
   FileCode2,
@@ -13,6 +15,7 @@ import {
   FolderPlus,
   Globe,
   Loader2,
+  Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -145,9 +148,22 @@ export function ProjectWorkspace({
   onSelectProject,
 }: ProjectWorkspaceProps) {
   const { registerEditorController, notifyEditorStateChanged } = useWebRtcHost();
+  const hasBrief = Boolean(
+    project.id !== "sandbox-starter" &&
+      project.instructions?.trim() &&
+      !project.instructions.includes("Use this full-screen editor to create files")
+  );
   const [workspace, setWorkspace] = useState<StoredWorkspaceState>(() => readStoredWorkspace(project));
-  const [leftTab, setLeftTab] = useState<"brief" | "explorer">("explorer");
-  const [leftCollapsed, setLeftCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 1280);
+  const [leftTab, setLeftTab] = useState<"brief" | "explorer">(() =>
+    !fullHeight && hasBrief ? "brief" : "explorer"
+  );
+  const [layoutMode, setLayoutMode] = useState<"brief" | "split" | "editor">(() => {
+    const width = typeof window !== "undefined" ? window.innerWidth : 1440;
+    if (!fullHeight && hasBrief) {
+      return width < 1440 ? "brief" : "split";
+    }
+    return width < 1024 ? "editor" : "split";
+  });
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [explorerEdit, setExplorerEdit] = useState<ExplorerEditState>({ kind: "idle" });
   const [confirmReset, setConfirmReset] = useState(false);
@@ -177,6 +193,16 @@ export function ProjectWorkspace({
     setExplorerEdit({ kind: "idle" });
     setConfirmReset(false);
     runner.resetRunnerState();
+    if (!hasBrief) {
+      setLeftTab("explorer");
+      setLayoutMode((prev) =>
+        prev === "brief"
+          ? typeof window !== "undefined" && window.innerWidth < 1024
+            ? "editor"
+            : "split"
+          : prev
+      );
+    }
   }, [project.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Clear pending VFS sync timer on unmount
@@ -449,8 +475,19 @@ export function ProjectWorkspace({
       stop: () => void runner.stop(),
       clearConsole: runner.clearConsole,
       setTab: (tab) => {
-        if (tab === "instructions") { setLeftCollapsed(false); setLeftTab("brief"); }
-        else setOutputTab(tab);
+        if (tab === "instructions") {
+          setLeftTab("brief");
+          setLayoutMode((prev) => (prev === "editor" ? "split" : prev));
+        } else {
+          setLayoutMode((prev) =>
+            prev === "brief"
+              ? typeof window !== "undefined" && window.innerWidth >= 1024
+                ? "split"
+                : "editor"
+              : prev
+          );
+          setOutputTab(tab);
+        }
       },
       aiPrompt: ai.handleAiPrompt,
       aiPause: ai.handlePauseAnyAi,
@@ -527,116 +564,200 @@ export function ProjectWorkspace({
       );
     });
 
-  const hasBrief = Boolean(
-    project.id !== "sandbox-starter" &&
-      project.instructions?.trim() &&
-      !project.instructions.includes("Use this full-screen editor to create files")
-  );
   const isCreating = explorerEdit.kind === "create-file" || explorerEdit.kind === "create-folder";
+  const effectiveMode = hasBrief ? layoutMode : layoutMode === "brief" ? "split" : layoutMode;
+  const showLeftPane = effectiveMode === "split";
+  const isBriefTab = leftTab === "brief" && hasBrief;
 
   return (
-    <div className={`grid grid-cols-1 xl:grid-cols-12 ${fullHeight ? "min-h-0 flex-1" : "overflow-hidden rounded-xl border border-zinc-800"}`}>
-      {!leftCollapsed && (
-        <div className={`flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/90 xl:border-r xl:border-b-0 ${fullHeight ? "xl:col-span-3 xl:h-full" : "xl:col-span-4 xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]"}`}>
-          <div className="flex h-9 items-center justify-between gap-1 border-b border-zinc-800 bg-[#18191f] px-2">
-            <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-              <button type="button" onClick={() => setLeftTab("explorer")} className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${leftTab === "explorer" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}>
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                <span>Explorer</span>
-                <span className="text-[10px] text-zinc-500">{workspace.files.length}</span>
-              </button>
-              {hasBrief && (
-                <button type="button" onClick={() => setLeftTab("brief")} className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${leftTab === "brief" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}>
-                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span>Brief</span>
-                </button>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              {leftTab === "explorer" && (
-                <>
-                  <button type="button" onClick={() => setExplorerEdit({ kind: "create-file", value: "" })} title="New file" aria-label="New file" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300">
-                    <FilePlus className="h-3.5 w-3.5" />
-                  </button>
-                  <button type="button" onClick={() => setExplorerEdit({ kind: "create-folder", value: "" })} title="New folder" aria-label="New folder" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300">
-                    <FolderPlus className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              )}
-              {leftTab === "brief" && onRefreshInstructions && (
-                <button type="button" onClick={onRefreshInstructions} disabled={refreshingInstructions} title="Refresh instructions" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 disabled:opacity-50">
-                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingInstructions ? "animate-spin" : ""}`} />
-                </button>
-              )}
-              <button type="button" onClick={() => setLeftCollapsed(true)} title="Collapse pane" aria-label="Collapse pane" className="hidden rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 xl:inline-flex">
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
+    <div className={`flex flex-col ${fullHeight ? "min-h-0 flex-1" : "overflow-hidden rounded-xl border border-zinc-800"}`}>
+      {hasBrief && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#14151a] px-3 py-1.5">
+          <div role="tablist" aria-label="Workspace layout" className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === "brief"}
+              onClick={() => {
+                setLeftTab("brief");
+                setLayoutMode("brief");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                effectiveMode === "brief"
+                  ? "bg-emerald-950/90 text-emerald-200 shadow-xs"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Brief</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === "split"}
+              onClick={() => setLayoutMode("split")}
+              className={`hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition lg:inline-flex ${
+                effectiveMode === "split"
+                  ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5 text-sky-400" />
+              <span>Split</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === "editor"}
+              onClick={() => setLayoutMode("editor")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                effectiveMode === "editor"
+                  ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5 text-amber-400" />
+              <span>Code</span>
+            </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3">
-            {leftTab === "explorer" ? (
-              <div className="space-y-2">
-                {isCreating && (
-                  <form onSubmit={handleCreateItem} className="flex items-center gap-1.5 rounded-lg border border-emerald-700/60 bg-zinc-900 p-1.5">
-                    <input
-                      type="text"
-                      autoFocus
-                      value={explorerEdit.value}
-                      onChange={(e) => setExplorerEdit({ ...explorerEdit, value: e.target.value })}
-                      placeholder={explorerEdit.kind === "create-file" ? "e.g. src/utils.js" : "e.g. src/routes"}
-                      onKeyDown={(e) => { if (e.key === "Escape") setExplorerEdit({ kind: "idle" }); }}
-                      className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                    />
-                    <button type="submit" className="rounded bg-emerald-800 px-2 py-0.5 text-[11px] font-medium text-emerald-50 hover:bg-emerald-700">Add</button>
-                    <button type="button" onClick={() => setExplorerEdit({ kind: "idle" })} className="rounded p-0.5 text-zinc-400 hover:text-zinc-200"><X className="h-3.5 w-3.5" /></button>
-                  </form>
-                )}
-
-                {tree.length === 0 ? (
-                  <p className="px-2 py-4 text-center text-xs text-zinc-500">No files yet. Click <span className="text-zinc-300">New File</span> above to start.</p>
-                ) : (
-                  <div className="space-y-0.5">{renderTreeNodes(tree)}</div>
-                )}
-
-                <div className="mt-4 border-t border-zinc-800/80 pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <label className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                      <span>Starter:</span>
-                      <select value={workspace.template} onChange={(e) => handleApplyTemplate(e.target.value as TemplateId)} className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 focus:border-emerald-600 focus:outline-none">
-                        {(Object.keys(TEMPLATE_LABELS) as TemplateId[]).map((tpl) => <option key={tpl} value={tpl}>{TEMPLATE_LABELS[tpl]}</option>)}
-                      </select>
-                    </label>
-                    {confirmReset ? (
-                      <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => handleApplyTemplate(workspace.template)} className="rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-medium text-red-100 hover:bg-red-800">Confirm</button>
-                        <button type="button" onClick={() => setConfirmReset(false)} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-700">Cancel</button>
-                      </div>
-                    ) : (
-                      <button type="button" onClick={() => setConfirmReset(true)} title="Reset workspace to starter template" className="inline-flex items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-200">
-                        <RotateCcw className="h-3 w-3" />Reset
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : project.instructions ? (
-              <div className="px-1"><MarkdownContent content={project.instructions} /></div>
-            ) : (
-              <p className="px-2 py-4 text-xs text-zinc-500 italic">No detailed instructions provided for this project yet.</p>
+          <div className="flex items-center gap-2">
+            {effectiveMode === "brief" && onRefreshInstructions && (
+              <button
+                type="button"
+                onClick={onRefreshInstructions}
+                disabled={refreshingInstructions}
+                title="Refresh instructions"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs font-medium text-zinc-300 transition hover:border-emerald-700/70 hover:text-emerald-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshingInstructions ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
             )}
           </div>
         </div>
       )}
 
-      <div className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] ${fullHeight ? "min-h-[calc(100dvh-6.25rem)] xl:h-full xl:min-h-0" : "xl:h-[calc(100vh-11.5rem)] xl:min-h-[600px]"} ${leftCollapsed ? "xl:col-span-12" : fullHeight ? "xl:col-span-9" : "xl:col-span-8"}`}>
-        <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2">
-          <div className="flex h-full min-w-0 flex-1 items-center overflow-x-auto">
-            {leftCollapsed && (
-              <button type="button" onClick={() => setLeftCollapsed(false)} title="Show Explorer & Brief" className="flex h-full shrink-0 items-center border-r border-zinc-800/90 px-2.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300">
-                <PanelLeftOpen className="h-3.5 w-3.5" />
-              </button>
+      {effectiveMode === "brief" ? (
+        <div className={`bg-zinc-950/90 ${fullHeight ? "min-h-0 flex-1 overflow-y-auto" : "min-h-[420px]"}`}>
+          <div className="mx-auto w-full max-w-4xl min-w-0 break-words px-4 py-5 sm:px-8 sm:py-7">
+            {project.instructions ? (
+              <MarkdownContent content={project.instructions} />
+            ) : (
+              <p className="py-4 text-xs text-zinc-500 italic">No detailed instructions provided for this project yet.</p>
             )}
+          </div>
+        </div>
+      ) : (
+        <div className={`grid grid-cols-1 lg:grid-cols-12 ${fullHeight ? "min-h-0 flex-1" : ""}`}>
+          {showLeftPane && (
+            <div className={`flex min-w-0 flex-col overflow-hidden border-b border-zinc-800 bg-zinc-950/90 max-h-[50vh] lg:max-h-none lg:border-r lg:border-b-0 ${fullHeight ? "lg:h-full" : "lg:h-[calc(100vh-14rem)] lg:min-h-[600px]"} ${isBriefTab ? "lg:col-span-5" : "lg:col-span-4 xl:col-span-3"}`}>
+              <div className="flex h-9 items-center justify-between gap-1 border-b border-zinc-800 bg-[#18191f] px-2">
+                <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
+                  <button type="button" onClick={() => setLeftTab("explorer")} className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${leftTab === "explorer" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}>
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>Explorer</span>
+                    <span className="text-[10px] text-zinc-500">{workspace.files.length}</span>
+                  </button>
+                  {hasBrief && (
+                    <button type="button" onClick={() => setLeftTab("brief")} className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${leftTab === "brief" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}>
+                      <BookOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>Brief</span>
+                    </button>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {leftTab === "explorer" && (
+                    <>
+                      <button type="button" onClick={() => setExplorerEdit({ kind: "create-file", value: "" })} title="New file" aria-label="New file" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300">
+                        <FilePlus className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" onClick={() => setExplorerEdit({ kind: "create-folder", value: "" })} title="New folder" aria-label="New folder" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300">
+                        <FolderPlus className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                  {isBriefTab && (
+                    <>
+                      {onRefreshInstructions && (
+                        <button type="button" onClick={onRefreshInstructions} disabled={refreshingInstructions} title="Refresh instructions" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 disabled:opacity-50">
+                          <RefreshCw className={`h-3.5 w-3.5 ${refreshingInstructions ? "animate-spin" : ""}`} />
+                        </button>
+                      )}
+                      <button type="button" onClick={() => setLayoutMode("brief")} title="Expand brief to full width" aria-label="Expand brief to full width" className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300">
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setLayoutMode("editor")} title="Collapse pane" aria-label="Collapse pane" className="inline-flex rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200">
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+                {leftTab === "explorer" ? (
+                  <div className="space-y-2">
+                    {isCreating && (
+                      <form onSubmit={handleCreateItem} className="flex items-center gap-1.5 rounded-lg border border-emerald-700/60 bg-zinc-900 p-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={explorerEdit.value}
+                          onChange={(e) => setExplorerEdit({ ...explorerEdit, value: e.target.value })}
+                          placeholder={explorerEdit.kind === "create-file" ? "e.g. src/utils.js" : "e.g. src/routes"}
+                          onKeyDown={(e) => { if (e.key === "Escape") setExplorerEdit({ kind: "idle" }); }}
+                          className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                        />
+                        <button type="submit" className="rounded bg-emerald-800 px-2 py-0.5 text-[11px] font-medium text-emerald-50 hover:bg-emerald-700">Add</button>
+                        <button type="button" onClick={() => setExplorerEdit({ kind: "idle" })} className="rounded p-0.5 text-zinc-400 hover:text-zinc-200"><X className="h-3.5 w-3.5" /></button>
+                      </form>
+                    )}
+
+                    {tree.length === 0 ? (
+                      <p className="px-2 py-4 text-center text-xs text-zinc-500">No files yet. Click <span className="text-zinc-300">New File</span> above to start.</p>
+                    ) : (
+                      <div className="space-y-0.5">{renderTreeNodes(tree)}</div>
+                    )}
+
+                    <div className="mt-4 border-t border-zinc-800/80 pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <label className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+                          <span>Starter:</span>
+                          <select value={workspace.template} onChange={(e) => handleApplyTemplate(e.target.value as TemplateId)} className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 focus:border-emerald-600 focus:outline-none">
+                            {(Object.keys(TEMPLATE_LABELS) as TemplateId[]).map((tpl) => <option key={tpl} value={tpl}>{TEMPLATE_LABELS[tpl]}</option>)}
+                          </select>
+                        </label>
+                        {confirmReset ? (
+                          <div className="flex items-center gap-1">
+                            <button type="button" onClick={() => handleApplyTemplate(workspace.template)} className="rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-medium text-red-100 hover:bg-red-800">Confirm</button>
+                            <button type="button" onClick={() => setConfirmReset(false)} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-700">Cancel</button>
+                          </div>
+                        ) : (
+                          <button type="button" onClick={() => setConfirmReset(true)} title="Reset workspace to starter template" className="inline-flex items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-200">
+                            <RotateCcw className="h-3 w-3" />Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : project.instructions ? (
+                  <div className="min-w-0 break-words px-1"><MarkdownContent content={project.instructions} /></div>
+                ) : (
+                  <p className="px-2 py-4 text-xs text-zinc-500 italic">No detailed instructions provided for this project yet.</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className={`flex min-w-0 flex-col overflow-hidden bg-[#111216] ${fullHeight ? "min-h-[calc(100dvh-8.75rem)] lg:h-full lg:min-h-0" : "lg:h-[calc(100vh-14rem)] lg:min-h-[600px]"} ${!showLeftPane ? "lg:col-span-12" : isBriefTab ? "lg:col-span-7" : "lg:col-span-8 xl:col-span-9"}`}>
+            <div className="flex h-9 items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#18191f] pr-2">
+              <div className="flex h-full min-w-0 flex-1 items-center overflow-x-auto">
+                {!showLeftPane && (
+                  <button type="button" onClick={() => setLayoutMode("split")} title={hasBrief ? "Show Explorer & Brief" : "Show Explorer"} className="flex h-full shrink-0 items-center border-r border-zinc-800/90 px-2.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300">
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
+                  </button>
+                )}
             {workspace.openTabs.map((tabPath) => {
               const isActive = workspace.activeFile === tabPath;
               return (
@@ -794,7 +915,9 @@ export function ProjectWorkspace({
             </div>
           )}
         </div>
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

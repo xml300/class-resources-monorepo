@@ -216,7 +216,7 @@ export function EditorPage() {
   };
 
   return (
-    <div className="flex min-h-[calc(100dvh-57px)] flex-col bg-[#111216] xl:h-[calc(100dvh-57px)] xl:overflow-hidden">
+    <div className="flex min-h-[calc(100dvh-57px)] flex-col bg-[#111216] lg:h-[calc(100dvh-57px)] lg:overflow-hidden">
       {/* Flat Single-Row Project Strip */}
       <div className="flex h-11 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3">
         <div className="flex min-w-0 items-center gap-2">
