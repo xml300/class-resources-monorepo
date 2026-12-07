@@ -23,24 +23,25 @@ interface RoomRecord {
 }
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_PENDING_PER_TARGET = 100;
+const MAX_ACTIVE_ROOMS = 500;
 
 function generateRoomCode(): string {
   const bytes = crypto.randomBytes(8);
   let raw = "";
-  for (let i = 0; i < 8; i++) {
-    raw += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
-  }
+  for (let i = 0; i < 8; i++) raw += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+function enqueueBounded(list: SignalEnvelope[], item: SignalEnvelope) {
+  list.push(item);
+  if (list.length > MAX_PENDING_PER_TARGET) list.shift();
 }
 
 export function normalizeRoomCode(code: string): string {
   const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (clean.length === 8) {
-    return `${clean.slice(0, 4)}-${clean.slice(4, 8)}`;
-  }
-  return code.trim().toUpperCase();
+  return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4, 8)}` : code.trim().toUpperCase();
 }
 
 export class WebRtcRoomStore {
@@ -62,49 +63,29 @@ export class WebRtcRoomStore {
     return removed;
   }
 
-  createRoom(now = Date.now()): {
-    code: string;
-    hostToken: string;
-    expiresAt: number;
-  } {
+  createRoom(now = Date.now()) {
     this.cleanupExpired(now);
-    let code = generateRoomCode();
-    while (this.rooms.has(code)) {
-      code = generateRoomCode();
+    if (this.rooms.size >= MAX_ACTIVE_ROOMS) {
+      const oldest = this.rooms.keys().next().value;
+      if (oldest) this.rooms.delete(oldest);
     }
+    let code = generateRoomCode();
+    while (this.rooms.has(code)) code = generateRoomCode();
     const hostToken = crypto.randomBytes(24).toString("hex");
     this.rooms.set(code, {
-      code,
-      hostToken,
-      createdAt: now,
-      lastActivity: now,
-      hostListeners: new Set(),
-      clientListeners: new Map(),
-      pendingForHost: [],
-      pendingForClient: new Map(),
+      code, hostToken, createdAt: now, lastActivity: now,
+      hostListeners: new Set(), clientListeners: new Map(),
+      pendingForHost: [], pendingForClient: new Map(),
     });
-    return {
-      code,
-      hostToken,
-      expiresAt: now + this.ttlMs,
-    };
+    return { code, hostToken, expiresAt: now + this.ttlMs };
   }
 
-  getRoomInfo(rawCode: string): {
-    exists: boolean;
-    code: string;
-    activeClients: number;
-  } {
+  getRoomInfo(rawCode: string) {
     const code = normalizeRoomCode(rawCode);
     const room = this.rooms.get(code);
-    if (!room) {
-      return { exists: false, code, activeClients: 0 };
-    }
-    return {
-      exists: true,
-      code: room.code,
-      activeClients: room.clientListeners.size,
-    };
+    return room
+      ? { exists: true, code: room.code, activeClients: room.clientListeners.size }
+      : { exists: false, code, activeClients: 0 };
   }
 
   verifyHost(rawCode: string, hostToken: string | undefined): boolean {
@@ -113,33 +94,16 @@ export class WebRtcRoomStore {
     return Boolean(room && room.hostToken === hostToken);
   }
 
-  subscribeHost(
-    rawCode: string,
-    hostToken: string,
-    listener: SignalListener
-  ): (() => void) | null {
+  subscribeHost(rawCode: string, hostToken: string, listener: SignalListener): (() => void) | null {
     const room = this.rooms.get(normalizeRoomCode(rawCode));
     if (!room || room.hostToken !== hostToken) return null;
     room.lastActivity = Date.now();
     room.hostListeners.add(listener);
-
-    if (room.pendingForHost.length > 0) {
-      const queued = room.pendingForHost.splice(0, room.pendingForHost.length);
-      for (const item of queued) {
-        listener(item);
-      }
-    }
-
-    return () => {
-      room.hostListeners.delete(listener);
-    };
+    for (const item of room.pendingForHost.splice(0)) listener(item);
+    return () => room.hostListeners.delete(listener);
   }
 
-  subscribeClient(
-    rawCode: string,
-    clientId: string,
-    listener: SignalListener
-  ): (() => void) | null {
+  subscribeClient(rawCode: string, clientId: string, listener: SignalListener): (() => void) | null {
     const room = this.rooms.get(normalizeRoomCode(rawCode));
     if (!room) return null;
     room.lastActivity = Date.now();
@@ -152,21 +116,16 @@ export class WebRtcRoomStore {
     listeners.add(listener);
 
     const queued = room.pendingForClient.get(clientId);
-    if (queued && queued.length > 0) {
+    if (queued?.length) {
       room.pendingForClient.delete(clientId);
-      for (const item of queued) {
-        listener(item);
-      }
+      for (const item of queued) listener(item);
     }
 
     return () => {
       const set = room.clientListeners.get(clientId);
-      if (set) {
-        set.delete(listener);
-        if (set.size === 0) {
-          room.clientListeners.delete(clientId);
-        }
-      }
+      if (!set) return;
+      set.delete(listener);
+      if (set.size === 0) room.clientListeners.delete(clientId);
     };
   }
 
@@ -175,9 +134,7 @@ export class WebRtcRoomStore {
     signal: WebRtcSignalPayload
   ): { ok: true } | { ok: false; status: number; error: string } {
     const room = this.rooms.get(normalizeRoomCode(rawCode));
-    if (!room) {
-      return { ok: false, status: 404, error: "Room not found" };
-    }
+    if (!room) return { ok: false, status: 404, error: "Room not found" };
     if (signal.sender === "host" && signal.hostToken !== room.hostToken) {
       return { ok: false, status: 403, error: "Invalid host token" };
     }
@@ -193,57 +150,38 @@ export class WebRtcRoomStore {
 
     if (signal.sender === "client") {
       if (room.hostListeners.size > 0) {
-        for (const listener of room.hostListeners) {
-          listener(envelope);
-        }
+        for (const listener of room.hostListeners) listener(envelope);
       } else {
-        room.pendingForHost.push(envelope);
-        if (room.pendingForHost.length > MAX_PENDING_PER_TARGET) {
-          room.pendingForHost.shift();
-        }
+        enqueueBounded(room.pendingForHost, envelope);
       }
     } else {
       const listeners = room.clientListeners.get(signal.clientId);
       if (listeners && listeners.size > 0) {
-        for (const listener of listeners) {
-          listener(envelope);
-        }
+        for (const listener of listeners) listener(envelope);
       } else {
         const list = room.pendingForClient.get(signal.clientId) ?? [];
-        list.push(envelope);
-        if (list.length > MAX_PENDING_PER_TARGET) {
-          list.shift();
-        }
+        enqueueBounded(list, envelope);
         room.pendingForClient.set(signal.clientId, list);
       }
     }
-
     return { ok: true };
   }
 
   closeRoom(rawCode: string, hostToken: string | undefined): boolean {
     const code = normalizeRoomCode(rawCode);
     const room = this.rooms.get(code);
-    if (!room || !hostToken || room.hostToken !== hostToken) {
-      return false;
-    }
+    if (!room || !hostToken || room.hostToken !== hostToken) return false;
 
-    const closedEnvelope: SignalEnvelope = {
-      sender: "host",
-      clientId: "*",
-      kind: "room-closed",
-      timestamp: Date.now(),
+    const closed: SignalEnvelope = {
+      sender: "host", clientId: "*", kind: "room-closed", timestamp: Date.now(),
     };
-
     for (const listeners of room.clientListeners.values()) {
-      for (const listener of listeners) {
-        listener(closedEnvelope);
-      }
+      for (const listener of listeners) listener(closed);
     }
-
     this.rooms.delete(code);
     return true;
   }
 }
 
 export const webrtcRoomStore = new WebRtcRoomStore();
+setInterval(() => webrtcRoomStore.cleanupExpired(), 15 * 60 * 1000).unref();

@@ -68,18 +68,25 @@ export function GoogleSlidesViewer({
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const [stageWidth, setStageWidth] = useState(960);
 
-  // Track stage container width for crisp canvas scaling
+  // Track stage container width for crisp canvas scaling (rAF-throttled)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
+    let rafId: number | null = null;
     const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 100) {
-        setStageWidth(Math.round(rect.width));
-      }
+      const width = Math.round(entries[0]?.contentRect?.width ?? 0);
+      if (width <= 100) return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setStageWidth(width);
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, []);
 
   // Track browser fullscreen state
@@ -95,6 +102,7 @@ export function GoogleSlidesViewer({
   useEffect(() => {
     if (!presentationId || mode !== "pdf") {
       setLoading(false);
+      setPdfDoc(null);
       return;
     }
 
@@ -113,9 +121,7 @@ export function GoogleSlidesViewer({
         const res = await fetch(pdfUrl, { cache: "no-store" });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
-          throw new Error(
-            body.error || `Failed to load slides (${res.status})`
-          );
+          throw new Error(body.error || `Failed to load slides (${res.status})`);
         }
         const data = await res.arrayBuffer();
         if (cancelled) return;
@@ -129,18 +135,12 @@ export function GoogleSlidesViewer({
 
         setPdfDoc(loadedDoc);
         setTotalSlides(loadedDoc.numPages);
-        setCurrentSlide((prev) =>
-          Math.min(Math.max(1, prev), loadedDoc.numPages)
-        );
+        setCurrentSlide((prev) => Math.min(Math.max(1, prev), loadedDoc.numPages));
       } catch (err) {
         if (!cancelled) {
           setPdfDoc(null);
           setTotalSlides(0);
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Could not load Google Slides presentation"
-          );
+          setError(err instanceof Error ? err.message : "Could not load Google Slides presentation");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -149,9 +149,7 @@ export function GoogleSlidesViewer({
 
     return () => {
       cancelled = true;
-      if (loadingTask) {
-        void loadingTask.destroy();
-      }
+      if (loadingTask) void loadingTask.destroy();
     };
   }, [presentationId, mode, reloadNonce]);
 
@@ -160,17 +158,17 @@ export function GoogleSlidesViewer({
     if (!pdfDoc || mode !== "pdf" || !canvasRef.current) return;
     let cancelled = false;
 
+    const cancelActiveRender = () => {
+      if (renderTaskRef.current) {
+        try { renderTaskRef.current.cancel(); } catch { /* ignore */ }
+        renderTaskRef.current = null;
+      }
+    };
+
     (async () => {
       try {
         setRendering(true);
-        if (renderTaskRef.current) {
-          try {
-            renderTaskRef.current.cancel();
-          } catch {
-            // ignore
-          }
-          renderTaskRef.current = null;
-        }
+        cancelActiveRender();
 
         const page = await pdfDoc.getPage(currentSlide);
         if (cancelled || !canvasRef.current) return;
@@ -190,18 +188,11 @@ export function GoogleSlidesViewer({
         canvas.style.width = `${Math.floor(baseViewport.width * cssScale)}px`;
         canvas.style.height = `${Math.floor(baseViewport.height * cssScale)}px`;
 
-        const task = page.render({
-          canvasContext: ctx,
-          viewport,
-          canvas,
-        });
+        const task = page.render({ canvasContext: ctx, viewport, canvas });
         renderTaskRef.current = task;
         await task.promise;
       } catch (err) {
-        if (
-          !cancelled &&
-          !(err instanceof Error && err.name === "RenderingCancelledException")
-        ) {
+        if (!cancelled && !(err instanceof Error && err.name === "RenderingCancelledException")) {
           console.error("Slide render error:", err);
         }
       } finally {
@@ -211,6 +202,7 @@ export function GoogleSlidesViewer({
 
     return () => {
       cancelled = true;
+      cancelActiveRender();
     };
   }, [pdfDoc, currentSlide, stageWidth, mode]);
 

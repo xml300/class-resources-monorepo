@@ -23,16 +23,9 @@ import { api } from "../lib/api";
 import { useDays } from "../context/DaysContext";
 import { ProjectWorkspace } from "../components/ProjectWorkspace";
 import { StudentSidebar } from "../layouts/StudentLayout";
-import { warmProjectWebContainer } from "../lib/projectWebContainer";
-
-const DIFFICULTY_STYLES: Record<ProjectDifficulty, string> = {
-  BEGINNER:
-    "border-emerald-700/60 bg-emerald-950/80 text-emerald-300",
-  INTERMEDIATE:
-    "border-sky-700/60 bg-sky-950/80 text-sky-300",
-  ADVANCED:
-    "border-purple-700/60 bg-purple-950/80 text-purple-300",
-};
+import { PageState } from "../components/PageState";
+import { useChecklistProgress } from "../hooks/useChecklistProgress";
+import { DIFFICULTY_STYLES } from "../lib/resourceUtils";
 
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -41,24 +34,23 @@ export function ProjectDetailPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const {
+    completedIds,
+    toggle: toggleMilestone,
+    reset: resetProgress,
+  } = useChecklistProgress(id ? `mini-project-progress:${id}` : null);
 
   const handleRefresh = async () => {
     if (!id || refreshing) return;
     setRefreshing(true);
     try {
-      const data = await api.getPublicMiniProject(id);
-      setProject(data);
+      setProject(await api.getPublicMiniProject(id));
     } catch {
       // Keep existing project view on transient refresh failure
     } finally {
       setRefreshing(false);
     }
   };
-
-  useEffect(() => {
-    warmProjectWebContainer();
-  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -69,84 +61,24 @@ export function ProjectDetailPage() {
         const data = await api.getPublicMiniProject(id);
         if (active) {
           setProject(data);
-          if (data.day) {
-            syncActiveDayNumber(data.day.dayNumber);
-          }
-          try {
-            const saved = localStorage.getItem(`mini-project-progress:${id}`);
-            if (saved) {
-              const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed)) setCompletedIds(parsed);
-            }
-          } catch {
-            // ignore storage errors
-          }
+          if (data.day) syncActiveDayNumber(data.day.dayNumber);
         }
       } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load mini project"
-          );
-        }
+        if (active) setError(err instanceof Error ? err.message : "Failed to load mini project");
       } finally {
         if (active) setLoading(false);
       }
     })();
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [id, syncActiveDayNumber]);
 
-  const toggleMilestone = (milestoneId: string) => {
-    if (!project) return;
-    setCompletedIds((prev) => {
-      const next = prev.includes(milestoneId)
-        ? prev.filter((m) => m !== milestoneId)
-        : [...prev, milestoneId];
-      try {
-        localStorage.setItem(
-          `mini-project-progress:${project.id}`,
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
-  const resetProgress = () => {
-    if (!project) return;
-    setCompletedIds([]);
-    try {
-      localStorage.removeItem(`mini-project-progress:${project.id}`);
-    } catch {
-      // ignore
-    }
-  };
-
-  if (loading) {
+  if (loading || error || !project) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent" />
-      </div>
-    );
-  }
-
-  if (error || !project) {
-    return (
-      <div>
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Class Resources
-        </Link>
-        <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
-          {error || "Mini project not found"}
-        </div>
-      </div>
+      <PageState
+        loading={loading}
+        error={error || "Mini project not found"}
+        backLabel="Back to Class Resources"
+      />
     );
   }
 

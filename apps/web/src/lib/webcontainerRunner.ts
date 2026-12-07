@@ -1,16 +1,25 @@
-import { WebContainer, type WebContainerProcess } from "@webcontainer/api";
+import { WebContainer } from "@webcontainer/api";
 import type { ChallengeWorkspaceFile } from "./challengeParser";
 import { startPerfRun } from "./webcontainerPerf";
 import {
   computeCanonicalDepsHash,
+  ensureDepsInstalled,
   FAST_NPM_ENV,
   FAST_NPM_INSTALL_ARGS,
   preopenDepCacheDb,
-  restoreNodeModulesFromContainerCache,
-  saveDepsToIndexedDb,
   stashNodeModules,
-  tryRestoreDepsFromIndexedDb,
 } from "./webcontainerDepCache";
+import {
+  base64ToUtf8,
+  formatInlineFrame,
+  spawnFramedWorker,
+  stripAnsi,
+  tokenizeShellArgs,
+  utf8ToBase64,
+  type FramedWorkerInstance,
+} from "./webcontainer/workerTransport";
+
+export { base64ToUtf8, stripAnsi, utf8ToBase64 };
 
 export type RunnerStatus = "idle" | "booting" | "installing" | "running" | "ready" | "error";
 
@@ -54,30 +63,6 @@ let runCounter = 0;
 const baseWorkspaceMounted = new WeakSet<WebContainer>();
 const sentFixtureHashes = new Set<string>();
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-export function utf8ToBase64(str: string): string {
-  const bytes = textEncoder.encode(str);
-  if (bytes.length <= 0x8000) {
-    return btoa(String.fromCharCode(...bytes));
-  }
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(chunks.join(""));
-}
-
-export function base64ToUtf8(b64: string): string {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return textDecoder.decode(bytes);
-}
-
 function hashFixtures(files: Array<{ path: string; content: string }>): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -102,15 +87,6 @@ function hashFixtures(files: Array<{ path: string; content: string }>): string {
   return `${files.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
-function formatInlineRequest(runKey: string, reqB64: string): string {
-  let out = `${REQ_BEGIN_PREFIX}${runKey}\n`;
-  for (let i = 0; i < reqB64.length; i += 1024) {
-    out += `>${reqB64.slice(i, i + 1024)}\n`;
-  }
-  out += `${REQ_END_PREFIX}${runKey}\n`;
-  return out;
-}
-
 interface WorkerResultFile {
   exitCode: number;
   stdout: string;
@@ -119,27 +95,9 @@ interface WorkerResultFile {
   needFixtures?: boolean;
 }
 
-interface HotWorker {
-  proc: WebContainerProcess;
-  writer: WritableStreamDefaultWriter<string>;
-  pending: Map<
-    string,
-    {
-      resolve: (res: WorkerResultFile | null) => void;
-      reject: (err: Error) => void;
-    }
-  >;
-}
+type HotWorker = FramedWorkerInstance<WorkerResultFile>;
 
 let workerPromise: Promise<HotWorker> | null = null;
-
-// Strip ANSI escape codes from terminal output
-// eslint-disable-next-line no-control-regex
-const ANSI_REGEX = /\x1B\[[0-9;]*[A-Za-z]/g;
-
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_REGEX, "");
-}
 
 export function isWebContainerSupported(): {
   supported: boolean;
@@ -638,31 +596,11 @@ function resetWorker(reason?: string): void {
   if (activeWorker) {
     const cur = activeWorker;
     activeWorker = null;
-    for (const [, p] of cur.pending) {
-      p.reject(new Error(reason || "Worker restarted"));
-    }
-    cur.pending.clear();
-    try {
-      cur.proc.kill();
-    } catch {
-      // ignore
-    }
+    cur.kill(reason || "Worker restarted");
     return;
   }
   if (existingPromise) {
-    existingPromise
-      .then((w) => {
-        for (const [, p] of w.pending) {
-          p.reject(new Error(reason || "Worker restarted"));
-        }
-        w.pending.clear();
-        try {
-          w.proc.kill();
-        } catch {
-          // ignore
-        }
-      })
-      .catch(() => {});
+    void existingPromise.then((w) => w.kill(reason || "Worker restarted")).catch(() => {});
   }
 }
 
@@ -677,133 +615,31 @@ async function getHotWorker(wc: WebContainer): Promise<HotWorker> {
     const setupMs = performance.now() - setupStart;
 
     const spawnStart = performance.now();
-    const proc = await wc.spawn("node", ["__runner__.mjs"], {
+    const worker = await spawnFramedWorker<WorkerResultFile>(wc, {
+      scriptPath: "__runner__.mjs",
       cwd: WORKSPACE_DIR,
-      terminal: { cols: 200, rows: 30 },
-    });
-    const writer = proc.input.getWriter();
-    const pending = new Map<
-      string,
-      {
-        resolve: (res: WorkerResultFile | null) => void;
-        reject: (err: Error) => void;
-      }
-    >();
-
-    let resolveReady: (() => void) | null = null;
-    const readyPromise = new Promise<void>((res) => {
-      resolveReady = res;
-    });
-
-    let buffer = "";
-    let activeResRunKey: string | null = null;
-    let activeResChunks: string[] = [];
-
-    const finishResBlock = () => {
-      if (activeResRunKey === null) return;
-      const b64 = activeResChunks.join("");
-      const finishedKey = activeResRunKey;
-      activeResRunKey = null;
-      activeResChunks = [];
-      const entry = pending.get(finishedKey);
-      if (entry) {
-        pending.delete(finishedKey);
-        try {
-          const payload = JSON.parse(base64ToUtf8(b64)) as WorkerResultFile;
-          entry.resolve(payload);
-        } catch (err) {
-          entry.reject(err instanceof Error ? err : new Error(String(err)));
+      readyToken: READY_TOKEN,
+      resBeginPrefix: RES_BEGIN_PREFIX,
+      resEndPrefix: RES_END_PREFIX,
+      resLinePrefix: RES_LINE_PREFIX,
+      doneFilePrefix: DONE_PREFIX,
+      exitErrorMessage: "Node.js runner exited unexpectedly",
+      onExit: () => {
+        if (activeWorker?.proc === worker.proc) activeWorker = null;
+        if (workerPromise === thisPromise) {
+          sentFixtureHashes.clear();
+          workerPromise = null;
         }
-      }
-    };
-
-    void proc.output
-      .pipeTo(
-        new WritableStream({
-          write(chunk) {
-            buffer += chunk;
-            const lines = buffer.split(/[\r\n]+/);
-            buffer = lines.pop() ?? "";
-            for (const rawLine of lines) {
-              const line = (
-                rawLine.indexOf("\x1b") !== -1 ? stripAnsi(rawLine) : rawLine
-              ).trim();
-              if (!line) continue;
-
-              if (activeResRunKey !== null) {
-                if (line === `${RES_END_PREFIX}${activeResRunKey}`) {
-                  finishResBlock();
-                  continue;
-                }
-                if (line.startsWith(RES_BEGIN_PREFIX)) {
-                  activeResRunKey = line.slice(RES_BEGIN_PREFIX.length).trim();
-                  activeResChunks = [];
-                  continue;
-                }
-                if (line.startsWith(RES_LINE_PREFIX)) {
-                  activeResChunks.push(line.slice(RES_LINE_PREFIX.length));
-                }
-                continue;
-              }
-
-              if (line.startsWith(RES_BEGIN_PREFIX)) {
-                activeResRunKey = line.slice(RES_BEGIN_PREFIX.length).trim();
-                activeResChunks = [];
-                continue;
-              }
-              if (line.includes(READY_TOKEN)) {
-                resolveReady?.();
-                resolveReady = null;
-                continue;
-              }
-              const doneIdx = line.indexOf(DONE_PREFIX);
-              if (doneIdx !== -1) {
-                const runKey = line
-                  .slice(doneIdx + DONE_PREFIX.length)
-                  .trim()
-                  .split(/\s+/)[0];
-                const entry = pending.get(runKey);
-                if (entry) {
-                  pending.delete(runKey);
-                  entry.resolve(null);
-                }
-              }
-            }
-          },
-        })
-      )
-      .catch(() => {});
-
-    void proc.exit.then(() => {
-      if (activeWorker?.proc === proc) {
-        activeWorker = null;
-      }
-      if (workerPromise === thisPromise) {
-        sentFixtureHashes.clear();
-        for (const [, p] of pending) {
-          p.reject(new Error("Node.js runner exited unexpectedly"));
-        }
-        pending.clear();
-        workerPromise = null;
-      }
+      },
     });
 
-    await Promise.race([
-      readyPromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 25000)),
-    ]);
-
-    const readyElapsed = performance.now() - spawnStart;
     lastWorkerPerf = {
       workspaceSetupMs: setupMs,
-      workerSpawnAndReadyMs: readyElapsed,
+      workerSpawnAndReadyMs: performance.now() - spawnStart,
       workerTotalMs: performance.now() - workerStartedAt,
     };
 
-    const worker: HotWorker = { proc, writer, pending };
-    if (workerPromise === thisPromise) {
-      activeWorker = worker;
-    }
+    if (workerPromise === thisPromise) activeWorker = worker;
     return worker;
   })().catch((err) => {
     sentFixtureHashes.clear();
@@ -883,118 +719,6 @@ export function warmWebContainer(
   });
 }
 
-function parseShellArgs(raw: string): string[] {
-  const args: string[] = [];
-  let i = 0;
-  while (i < raw.length) {
-    while (i < raw.length && /\s/.test(raw[i])) i++;
-    if (i >= raw.length) break;
-    let token = "";
-    while (i < raw.length && !/\s/.test(raw[i])) {
-      if (raw[i] === '"' || raw[i] === "'") {
-        const q = raw[i++];
-        while (i < raw.length && raw[i] !== q) {
-          token += raw[i++];
-        }
-        if (i < raw.length) i++;
-      } else {
-        token += raw[i++];
-      }
-    }
-    if (token) args.push(token);
-  }
-  return args;
-}
-
-/**
- * Parses Node's TAP output (`node --test --test-reporter=tap`) into structured test results.
- * Kept exported for compatibility/tests.
- */
-export function parseTapOutput(rawOutput: string): {
-  tests: TestCaseResult[];
-  consoleOutput: string;
-} {
-  const clean = stripAnsi(rawOutput).replace(/\r\n/g, "\n");
-  const lines = clean.split("\n");
-  const tests: TestCaseResult[] = [];
-  const consoleLines: string[] = [];
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-
-    const testMatch = /^(\s*)(not ok|ok)\s+\d+\s*(?:-\s*)?(.*)$/.exec(line);
-    if (testMatch) {
-      const indent = testMatch[1];
-      const passed = testMatch[2] === "ok";
-      const name = testMatch[3].trim() || `Test ${tests.length + 1}`;
-
-      let durationMs: number | undefined;
-      const errorParts: string[] = [];
-
-      let j = i + 1;
-      if (j < lines.length && lines[j].trim() === "---") {
-        j++;
-        while (j < lines.length && lines[j].trim() !== "...") {
-          const yamlLine = lines[j];
-          const durMatch = /duration_ms:\s*([\d.]+)/.exec(yamlLine);
-          if (durMatch) {
-            durationMs = Math.round(Number(durMatch[1]) * 10) / 10;
-          } else if (
-            !passed &&
-            !/^\s*(type|location|failureType|code|stack):/.test(yamlLine)
-          ) {
-            const trimmedYaml = yamlLine.trim();
-            if (trimmedYaml && !trimmedYaml.startsWith("|-")) {
-              errorParts.push(trimmedYaml);
-            }
-          }
-          j++;
-        }
-        if (j < lines.length && lines[j].trim() === "...") {
-          j++;
-        }
-      }
-
-      const isSubtestContainer =
-        indent.length === 0 &&
-        i > 0 &&
-        /^\s{4}(ok|not ok)\s+\d+/.test(lines[i - 1] ?? "");
-
-      if (!isSubtestContainer) {
-        tests.push({
-          name,
-          passed,
-          durationMs,
-          error:
-            !passed && errorParts.length > 0
-              ? errorParts.join("\n")
-              : undefined,
-        });
-      }
-
-      i = j;
-      continue;
-    }
-
-    if (
-      !/^TAP version \d+/.test(line) &&
-      !/^\s*1\.\.\d+/.test(line) &&
-      !/^\s*# (Subtest|tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)/.test(
-        line
-      )
-    ) {
-      consoleLines.push(line);
-    }
-    i++;
-  }
-
-  return {
-    tests,
-    consoleOutput: consoleLines.join("\n").trim(),
-  };
-}
-
 async function writeFileEnsuringDir(
   wc: WebContainer,
   fullPath: string,
@@ -1065,57 +789,46 @@ export async function runChallengeInWebContainer(
         if (installedDepsHash) {
           await stashNodeModules(wc, WORKSPACE_DIR, installedDepsHash);
         }
-
-        const containerHit = await perf.measure("depCacheMs", () =>
-          restoreNodeModulesFromContainerCache(wc, WORKSPACE_DIR, depsHash)
-        );
-        if (containerHit) {
-          perf.record("npmInstallMs", 0);
-          installedDepsHash = depsHash;
-        } else {
-          const idbTier = await perf.measure("idbRestoreMs", () =>
-            tryRestoreDepsFromIndexedDb(wc, WORKSPACE_DIR, depsHash)
-          );
-          if (idbTier === "snapshot") {
-            perf.record("npmInstallMs", 0);
-            installedDepsHash = depsHash;
-          } else {
+        const depRes = await ensureDepsInstalled(wc, WORKSPACE_DIR, {
+          depsHash,
+          perf,
+          onBeforeInstall: () => {
             onStatus?.("installing");
             onOutputChunk?.("Installing npm dependencies...\n");
-            const installExit = await perf.measure("npmInstallMs", async () => {
-              const installProc = await wc.spawn("npm", FAST_NPM_INSTALL_ARGS, {
-                cwd: WORKSPACE_DIR,
-                env: FAST_NPM_ENV,
-              });
-              installProc.output.pipeTo(
-                new WritableStream({
-                  write(chunk) {
-                    onOutputChunk?.(stripAnsi(chunk));
-                  },
-                })
-              );
-              return installProc.exit;
+          },
+          runInstall: async () => {
+            const installProc = await wc.spawn("npm", FAST_NPM_INSTALL_ARGS, {
+              cwd: WORKSPACE_DIR,
+              env: FAST_NPM_ENV,
             });
-            if (installExit !== 0) {
-              onStatus?.("ready");
-              perf.finish();
-              return {
-                mode,
-                exitCode: installExit,
-                passed: false,
-                stdout: "Failed to install npm dependencies from package.json.",
-                tests: [],
-                passedCount: 0,
-                failedCount: 0,
-                durationMs: Math.round(performance.now() - startedAt),
-                timedOut: false,
-                error: "npm install failed",
-              };
-            }
-            installedDepsHash = depsHash;
-            pendingDepSave = saveDepsToIndexedDb(wc, WORKSPACE_DIR, depsHash);
-          }
+            installProc.output.pipeTo(
+              new WritableStream({
+                write(chunk) {
+                  onOutputChunk?.(stripAnsi(chunk));
+                },
+              })
+            );
+            return installProc.exit;
+          },
+        });
+        if (!depRes.ok) {
+          onStatus?.("ready");
+          perf.finish();
+          return {
+            mode,
+            exitCode: depRes.exitCode,
+            passed: false,
+            stdout: "Failed to install npm dependencies from package.json.",
+            tests: [],
+            passedCount: 0,
+            failedCount: 0,
+            durationMs: Math.round(performance.now() - startedAt),
+            timedOut: false,
+            error: "npm install failed",
+          };
         }
+        installedDepsHash = depsHash;
+        pendingDepSave = depRes.pendingSave;
       }
     }
 
@@ -1125,7 +838,7 @@ export async function runChallengeInWebContainer(
 
     const isTs = entryFilename.endsWith(".ts") || entryFilename.endsWith(".mts");
     const testFilename = isTs ? "__challenge__.test.ts" : "__challenge__.test.mjs";
-    const parsedCliArgs = mode === "run" ? parseShellArgs(cliArgs) : [];
+    const parsedCliArgs = mode === "run" ? tokenizeShellArgs(cliArgs) : [];
     const rewrittenTestCode =
       (mode === "sample-test" || mode === "attempt") && testCode
         ? rewriteNodeTestImports(testCode)
@@ -1164,7 +877,7 @@ export async function runChallengeInWebContainer(
 
       if (inlineReqB64.length <= MAX_INLINE_REQ_B64) {
         perf.record("fsWriteMs", 0);
-        stdinMessage = formatInlineRequest(runKey, inlineReqB64);
+        stdinMessage = formatInlineFrame(REQ_BEGIN_PREFIX, REQ_END_PREFIX, runKey, inlineReqB64);
         if (fixtureHash && includeFixtures) {
           sentFixtureHashes.add(fixtureHash);
         }
@@ -1225,7 +938,7 @@ export async function runChallengeInWebContainer(
             },
           });
 
-          void worker.writer.write(stdinMessage).catch((err) => {
+          void worker.send(stdinMessage).catch((err) => {
             clearTimeout(timer);
             worker.pending.delete(runKey);
             reject(err instanceof Error ? err : new Error(String(err)));

@@ -355,3 +355,53 @@ export async function flushPendingDepCacheSaves(
     new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
   ]);
 }
+
+export interface EnsureDepsOptions {
+  depsHash: string;
+  perf: {
+    measure: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
+    record: (key: string, ms: number) => void;
+  };
+  onBeforeInstall: () => void;
+  runInstall: () => Promise<number>;
+}
+
+/**
+ * 3-tier dependency installation waterfall:
+ * 1. Container-local node_modules stash
+ * 2. IndexedDB binary snapshot / lockfile restore
+ * 3. Fallback `npm install` + background IDB snapshot save
+ */
+export async function ensureDepsInstalled(
+  wc: WebContainer,
+  targetDir: string,
+  opts: EnsureDepsOptions
+): Promise<{ ok: boolean; exitCode: number; pendingSave: Promise<void> | null }> {
+  const { depsHash, perf, onBeforeInstall, runInstall } = opts;
+
+  const containerHit = await perf.measure("depCacheMs", () =>
+    restoreNodeModulesFromContainerCache(wc, targetDir, depsHash)
+  );
+  if (containerHit) {
+    perf.record("npmInstallMs", 0);
+    return { ok: true, exitCode: 0, pendingSave: null };
+  }
+
+  const idbTier = await perf.measure("idbRestoreMs", () =>
+    tryRestoreDepsFromIndexedDb(wc, targetDir, depsHash)
+  );
+  if (idbTier === "snapshot") {
+    perf.record("npmInstallMs", 0);
+    return { ok: true, exitCode: 0, pendingSave: null };
+  }
+
+  onBeforeInstall();
+  const exitCode = await perf.measure("npmInstallMs", runInstall);
+  if (exitCode !== 0) {
+    return { ok: false, exitCode, pendingSave: null };
+  }
+
+  const pendingSave = saveDepsToIndexedDb(wc, targetDir, depsHash);
+  return { ok: true, exitCode: 0, pendingSave };
+}
+

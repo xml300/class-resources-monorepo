@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -163,15 +164,13 @@ export function StudentLayout() {
 
   const hideDesktopSidebar = desktopCollapsed || !hasSidebar;
 
+  const contextValue = useMemo(
+    () => ({ portalTarget, closeSidebar, collapseDesktopSidebar, registerSidebar }),
+    [portalTarget, closeSidebar, collapseDesktopSidebar, registerSidebar]
+  );
+
   return (
-    <StudentLayoutContext.Provider
-      value={{
-        portalTarget,
-        closeSidebar,
-        collapseDesktopSidebar,
-        registerSidebar,
-      }}
-    >
+    <StudentLayoutContext.Provider value={contextValue}>
       <div className="relative flex min-h-[calc(100vh-3.5rem)] w-full max-w-full flex-col lg:flex-row">
         {/* Mobile / Tablet Backdrop */}
         {sidebarOpen && hasSidebar && (

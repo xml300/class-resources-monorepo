@@ -16,6 +16,7 @@ import {
   listDriveFolderTree,
   type DriveFileEntry,
 } from "../lib/driveClient.js";
+import { runWithConcurrency } from "./githubClient.js";
 
 export interface DriveSyncOptions {
   force?: boolean;
@@ -45,48 +46,19 @@ let inFlightSync: Promise<DriveSyncResult> | null = null;
 function isSameTimestamp(a: Date | null, bIso: string | null): boolean {
   if (!a || !bIso) return false;
   const parsed = new Date(bIso);
-  if (Number.isNaN(parsed.getTime())) return false;
-  return a.getTime() === parsed.getTime();
+  return !Number.isNaN(parsed.getTime()) && a.getTime() === parsed.getTime();
 }
 
 function isUnchangedRecord(
   existing:
-    | {
-        driveFileId: string | null;
-        driveModifiedTime: Date | null;
-        driveMd5Checksum: string | null;
-      }
+    | { driveFileId: string | null; driveModifiedTime: Date | null; driveMd5Checksum: string | null }
     | undefined,
   file: DriveFileEntry,
   force: boolean
 ): boolean {
-  if (force || !existing || existing.driveFileId !== file.id) {
-    return false;
-  }
-  if (file.md5Checksum && existing.driveMd5Checksum) {
-    return file.md5Checksum === existing.driveMd5Checksum;
-  }
+  if (force || !existing || existing.driveFileId !== file.id) return false;
+  if (file.md5Checksum && existing.driveMd5Checksum) return file.md5Checksum === existing.driveMd5Checksum;
   return isSameTimestamp(existing.driveModifiedTime, file.modifiedTime);
-}
-
-async function runWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function runWorker(): Promise<void> {
-    while (nextIndex < items.length) {
-      const idx = nextIndex++;
-      results[idx] = await worker(items[idx]);
-    }
-  }
-
-  const workerCount = Math.min(limit, items.length);
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-  return results;
 }
 
 async function executeDriveSync(

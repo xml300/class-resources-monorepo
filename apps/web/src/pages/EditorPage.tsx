@@ -28,6 +28,7 @@ import {
 } from "../lib/editorProjects";
 import { scanFileListFolder } from "../lib/folderUpload";
 import { api } from "../lib/api";
+import { useClickOutside } from "../hooks/useClickOutside";
 
 export function EditorPage() {
   const { projectId } = useParams<{ projectId?: string }>();
@@ -62,16 +63,11 @@ export function EditorPage() {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [menuOpen]);
+  useClickOutside(menuRef, menuOpen, () => setMenuOpen(false));
+  const availableProjects = useMemo(
+    () => projects.map((p) => ({ id: p.id, title: p.title })),
+    [projects]
+  );
 
   // Sync URL param changes
   useEffect(() => {
@@ -351,7 +347,7 @@ export function EditorPage() {
       <ProjectWorkspace
         project={workspaceProject}
         fullHeight
-        availableProjects={projects.map((p) => ({ id: p.id, title: p.title }))}
+        availableProjects={availableProjects}
         onSelectProject={selectProject}
       />
 

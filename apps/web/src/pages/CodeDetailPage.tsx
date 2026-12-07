@@ -17,15 +17,13 @@ import { useDays } from "../context/DaysContext";
 import { CodeBlock } from "../components/CodeBlock";
 import { CodeFolderWorkspace } from "../components/CodeFolderWorkspace";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
-import { warmProjectWebContainer } from "../lib/projectWebContainer";
+import { PageState } from "../components/PageState";
 
 function isFetchableCodeUrl(url: string | null): boolean {
   if (!url) return false;
-  // Support local uploaded files or direct raw code file URLs
-  const clean = url.split("?")[0].split("#")[0];
-  const isLocalUpload = clean.startsWith("/uploads/");
+  const clean = url.split(/[?#]/)[0];
   const inferred = inferCodeLanguage(clean, null);
-  return isLocalUpload || (inferred !== null && inferred !== "markdown");
+  return clean.startsWith("/uploads/") || (inferred !== null && inferred !== "markdown");
 }
 
 export function CodeDetailPage() {
@@ -50,11 +48,6 @@ export function CodeDetailPage() {
         const detail = await api.getPublicCodeResource(id);
         if (!active) return;
         setResource(detail);
-        if (detail.files && detail.files.length > 0) {
-          warmProjectWebContainer(
-            detail.files.map((f) => ({ path: f.path, content: f.content }))
-          );
-        }
         syncActiveDayNumber(detail.day.dayNumber);
         const list = await api
           .getPublicCodeResources({ dayId: detail.dayId })
@@ -66,11 +59,8 @@ export function CodeDetailPage() {
           setFetchingRemote(true);
           try {
             const res = await fetch(detail.url, { cache: "no-store" });
-            if (res.ok && active) {
-              const contentType = res.headers.get("content-type") ?? "";
-              if (!contentType.includes("text/html")) {
-                setFetchedCode(await res.text());
-              }
+            if (res.ok && active && !(res.headers.get("content-type") ?? "").includes("text/html")) {
+              setFetchedCode(await res.text());
             }
           } catch {
             // Fall back to external source card
@@ -79,42 +69,21 @@ export function CodeDetailPage() {
           }
         }
       } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load code resource"
-          );
-        }
+        if (active) setError(err instanceof Error ? err.message : "Failed to load code resource");
       } finally {
         if (active) setLoading(false);
       }
     })();
-    return () => {
-      active = false;
-    };
-  }, [id]);
+    return () => { active = false; };
+  }, [id, syncActiveDayNumber]);
 
-  if (loading) {
+  if (loading || error || !resource) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent" />
-      </div>
-    );
-  }
-
-  if (error || !resource) {
-    return (
-      <div>
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Class Resources
-        </Link>
-        <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
-          {error || "Code resource not found"}
-        </div>
-      </div>
+      <PageState
+        loading={loading}
+        error={error || "Code resource not found"}
+        backLabel="Back to Class Resources"
+      />
     );
   }
 

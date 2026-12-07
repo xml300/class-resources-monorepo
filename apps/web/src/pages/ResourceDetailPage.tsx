@@ -13,88 +13,47 @@ import { ResourceBadge } from "../components/ResourceBadge";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { GoogleSlidesViewer } from "../components/GoogleSlidesViewer";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
-
-function isMarkdownUrl(url: string | null): boolean {
-  if (!url) return false;
-  const clean = url.split("?")[0].split("#")[0].toLowerCase();
-  return clean.endsWith(".md") || clean.endsWith(".markdown");
-}
+import { PageState } from "../components/PageState";
+import { useMarkdownResource } from "../hooks/useMarkdownResource";
+import { isRawCodeDescription } from "../lib/resourceUtils";
+import { slugifyHeading } from "../lib/markdownUtils";
 
 function normalizeTitle(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[`*_~#]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+  return text.toLowerCase().replace(/[`*_~#]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
 function stripDuplicateLeadingH1(markdown: string, title: string): string {
   const lines = markdown.split(/\r?\n/);
-  const firstNonEmptyIdx = lines.findIndex((line) => line.trim().length > 0);
-  if (firstNonEmptyIdx === -1) return markdown;
-  const match = /^#\s+(.+)$/.exec(lines[firstNonEmptyIdx].trim());
-  if (!match) return markdown;
-  if (normalizeTitle(match[1]) === normalizeTitle(title)) {
-    return lines.slice(firstNonEmptyIdx + 1).join("\n").replace(/^\s+/, "");
+  const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+  if (firstIdx === -1) return markdown;
+  const match = /^#\s+(.+)$/.exec(lines[firstIdx].trim());
+  if (match && normalizeTitle(match[1]) === normalizeTitle(title)) {
+    return lines.slice(firstIdx + 1).join("\n").replace(/^\s+/, "");
   }
   return markdown;
-}
-
-function slugifyHeading(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[`*_~]/g, "")
-    .replace(/[^a-z0-9\s-]/g, "")
-    .trim()
-    .replace(/\s+/g, "-");
 }
 
 function extractTocHeadings(markdown: string): { id: string; text: string; level: number }[] {
   const headings: { id: string; text: string; level: number }[] = [];
   let inFence = false;
   for (const line of markdown.split(/\r?\n/)) {
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
+    if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
     if (inFence) continue;
     const match = /^(#{2,3})\s+(.+)$/.exec(line.trim());
     if (match) {
       const text = match[2].replace(/[`*_~]/g, "").trim();
-      headings.push({
-        id: slugifyHeading(text),
-        text,
-        level: match[1].length,
-      });
+      headings.push({ id: slugifyHeading(text), text, level: match[1].length });
     }
   }
   return headings;
 }
 
-function isNoisyOrDuplicateDescription(
-  description: string | null | undefined,
-  markdown: string
-): boolean {
-  if (!description) return true;
-  const trimmed = description.trim();
-  if (!trimmed) return true;
-  // Raw code/env snippet auto-extracted as description
-  if (
-    /^(const |let |var |import |export |function |class |SELECT |CREATE |[A-Z0-9_]+=)/i.test(
-      trimmed
-    ) ||
-    trimmed.includes("=>") ||
-    trimmed.includes("// ")
-  ) {
-    return true;
-  }
-  // Repeats the opening text of the markdown body
+function isNoisyOrDuplicateDescription(description: string | null | undefined, markdown: string): boolean {
+  if (!description?.trim()) return true;
+  if (isRawCodeDescription(description) || description.includes("// ")) return true;
   if (markdown) {
-    const cleanDesc = normalizeTitle(trimmed).slice(0, 60);
-    const cleanBody = normalizeTitle(markdown.slice(0, 400));
-    if (cleanDesc.length >= 20 && cleanBody.includes(cleanDesc)) {
-      return true;
-    }
+    const cleanDesc = normalizeTitle(description).slice(0, 60);
+    if (cleanDesc.length >= 20 && normalizeTitle(markdown.slice(0, 400)).includes(cleanDesc)) return true;
   }
   return false;
 }
@@ -104,9 +63,7 @@ export function ResourceDetailPage() {
   const { closeSidebar } = useStudentSidebar();
   const { syncActiveDayNumber } = useDays();
   const [resource, setResource] = useState<ResourceWithDayDTO | null>(null);
-  const [fetchedMarkdown, setFetchedMarkdown] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -116,59 +73,23 @@ export function ResourceDetailPage() {
       try {
         setLoading(true);
         setError(null);
-        setFetchedMarkdown(null);
         const data = await api.getPublicResource(id);
         if (!active) return;
         setResource(data);
         syncActiveDayNumber(data.day.dayNumber);
-
-        if (!data.content && data.url && isMarkdownUrl(data.url)) {
-          const res = await fetch(data.url, { cache: "no-store" });
-          if (res.ok && active) {
-            setFetchedMarkdown(await res.text());
-          }
-        }
       } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load resource"
-          );
-        }
+        if (active) setError(err instanceof Error ? err.message : "Failed to load resource");
       } finally {
         if (active) setLoading(false);
       }
     })();
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [id, syncActiveDayNumber]);
 
-  const handleRefresh = async () => {
-    if (!resource || refreshing) return;
-    setRefreshing(true);
-    try {
-      await api.refreshResourceMarkdown(resource.dayId, resource.id);
-      const updated = await api.getPublicResource(resource.id);
-      setResource(updated);
-      if (!updated.content && updated.url && isMarkdownUrl(updated.url)) {
-        const res = await fetch(updated.url, { cache: "no-store" });
-        if (res.ok) {
-          setFetchedMarkdown(await res.text());
-        }
-      }
-    } catch {
-      // keep existing view on transient refresh failure
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const markdownBody = resource?.content ?? fetchedMarkdown ?? "";
+  const { markdownContent, refreshing, handleRefresh } = useMarkdownResource(resource, setResource);
+  const markdownBody = markdownContent ?? "";
   const displayMarkdown = useMemo(
-    () =>
-      markdownBody && resource
-        ? stripDuplicateLeadingH1(markdownBody, resource.title)
-        : markdownBody,
+    () => (markdownBody && resource ? stripDuplicateLeadingH1(markdownBody, resource.title) : markdownBody),
     [markdownBody, resource]
   );
   const tocHeadings = useMemo(
@@ -176,28 +97,13 @@ export function ResourceDetailPage() {
     [displayMarkdown]
   );
 
-  if (loading) {
+  if (loading || error || !resource) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent" />
-      </div>
-    );
-  }
-
-  if (error || !resource) {
-    return (
-      <div className="mx-auto max-w-3xl">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:text-emerald-300"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Class Materials
-        </Link>
-        <div className="mt-4 rounded-xl border border-red-900/60 bg-red-950/40 p-6 text-red-300">
-          {error || "Resource not found"}
-        </div>
-      </div>
+      <PageState
+        loading={loading}
+        error={error || "Resource not found"}
+        backLabel="Back to Class Materials"
+      />
     );
   }
 

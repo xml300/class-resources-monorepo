@@ -28,6 +28,7 @@
     "@webcontainer/api": "^1.6.4",
     "codemirror": "^6.0.2",
     "lucide-react": "^0.475.0",
+    "marked": "^18.4.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

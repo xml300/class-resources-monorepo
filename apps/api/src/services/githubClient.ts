@@ -1,4 +1,5 @@
 import { env } from "../env.js";
+import { normalizeRepoTargetPath, parseGithubRepoUrl } from "../lib/githubUrl.js";
 
 export class GithubApiError extends Error {
   status: number;
@@ -11,6 +12,7 @@ export class GithubApiError extends Error {
 }
 
 const GITHUB_API_BASE = "https://api.github.com";
+const GITHUB_FETCH_TIMEOUT_MS = 30_000;
 
 export function getOptionalGithubToken(): string | null {
   const token = env.GITHUB_TOKEN.trim();
@@ -28,6 +30,21 @@ export function requireGithubToken(actionDescription: string): string {
   return token;
 }
 
+export function parseRepoAndTarget(repoUrl: string, rawTargetPath?: string) {
+  try {
+    const parsed = parseGithubRepoUrl(repoUrl);
+    const targetPath = normalizeRepoTargetPath(
+      rawTargetPath !== undefined && rawTargetPath !== "" ? rawTargetPath : parsed.subpath ?? ""
+    );
+    return { ...parsed, targetPath };
+  } catch (err) {
+    throw new GithubApiError(
+      err instanceof Error ? err.message : "Invalid GitHub repository settings",
+      400
+    );
+  }
+}
+
 export async function githubRequest<T>(
   endpoint: string,
   token: string | null,
@@ -40,17 +57,21 @@ export async function githubRequest<T>(
     "User-Agent": "class-resources-monorepo",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(fetchInit.body ? { "Content-Type": "application/json" } : {}),
+    ...(fetchInit.headers as Record<string, string> | undefined),
   };
 
-  if (fetchInit.headers) {
-    const extra = fetchInit.headers as Record<string, string>;
-    Object.assign(headers, extra);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GITHUB_FETCH_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${GITHUB_API_BASE}${endpoint}`, {
+      ...fetchInit,
+      headers,
+      signal: fetchInit.signal ?? controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
   }
-
-  const res = await fetch(`${GITHUB_API_BASE}${endpoint}`, {
-    ...fetchInit,
-    headers,
-  });
 
   const text = await res.text();
   let parsed: unknown = null;
@@ -63,32 +84,15 @@ export async function githubRequest<T>(
   }
 
   if (!res.ok) {
-    const msg =
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "message" in parsed &&
-      typeof (parsed as { message?: unknown }).message === "string"
-        ? (parsed as { message: string }).message
-        : `GitHub API error (${res.status})`;
-
-    const errorsDetail =
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "errors" in parsed &&
-      Array.isArray((parsed as { errors?: unknown }).errors)
-        ? (parsed as { errors: Array<{ message?: string }> }).errors
-            .map((e) => e?.message)
-            .filter(Boolean)
-            .join("; ")
-        : "";
-
+    const obj = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+    const msg = typeof obj?.message === "string" ? obj.message : `GitHub API error (${res.status})`;
+    const errorsDetail = Array.isArray(obj?.errors)
+      ? (obj.errors as Array<{ message?: string }>).map((e) => e?.message).filter(Boolean).join("; ")
+      : "";
     const fullMsg = errorsDetail ? `${msg}: ${errorsDetail}` : msg;
 
     if (res.status === 401) {
-      throw new GithubApiError(
-        `GitHub authentication failed (${fullMsg}). Check GITHUB_TOKEN in apps/api/.env.`,
-        401
-      );
+      throw new GithubApiError(`GitHub authentication failed (${fullMsg}). Check GITHUB_TOKEN in apps/api/.env.`, 401);
     }
     if (res.status === 403) {
       const hint =
@@ -104,7 +108,6 @@ export async function githubRequest<T>(
         404
       );
     }
-
     throw new GithubApiError(`GitHub API error: ${fullMsg}`, res.status);
   }
 
@@ -127,10 +130,6 @@ export async function runWithConcurrency<T, R>(
     }
   }
 
-  const runners = Array.from(
-    { length: Math.min(limit, items.length) },
-    () => next()
-  );
-  await Promise.all(runners);
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, next));
   return results;
 }

@@ -7,14 +7,13 @@ import cookieParser from "cookie-parser";
 import { env } from "./env.js";
 import { authRouter } from "./routes/auth.js";
 import { daysRouter } from "./routes/days.js";
-import { exercisesRouter } from "./routes/exercises.js";
-import { codeRouter } from "./routes/code.js";
+import { codeRouter, exercisesRouter, resourcesRouter } from "./routes/resources.js";
 import { miniProjectsRouter } from "./routes/miniProjects.js";
-import { resourcesRouter } from "./routes/resources.js";
 import { adminRouter } from "./routes/admin.js";
 import { webrtcRouter } from "./routes/webrtc.js";
 import { slidesRouter } from "./routes/slides.js";
 import { aiRouter } from "./routes/ai.js";
+import { GithubApiError } from "./services/githubClient.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDistDir = path.resolve(__dirname, "../../web/dist");
@@ -113,6 +112,10 @@ export function createApp() {
       res: express.Response,
       _next: express.NextFunction
     ) => {
+      if (err instanceof GithubApiError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
       console.error(err);
       res.status(500).json({ error: "Internal server error" });
     }

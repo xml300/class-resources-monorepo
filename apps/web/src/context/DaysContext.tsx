@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -128,21 +129,20 @@ export function DaysProvider({ children }: { children: ReactNode }) {
     [location.pathname, navigate, setSearchParams]
   );
 
-  return (
-    <DaysContext.Provider
-      value={{
-        days,
-        activeDay,
-        setActiveDayNumber,
-        syncActiveDayNumber,
-        refreshDays,
-        loading,
-        error,
-      }}
-    >
-      {children}
-    </DaysContext.Provider>
+  const value = useMemo(
+    () => ({
+      days,
+      activeDay,
+      setActiveDayNumber,
+      syncActiveDayNumber,
+      refreshDays,
+      loading,
+      error,
+    }),
+    [days, activeDay, setActiveDayNumber, syncActiveDayNumber, refreshDays, loading, error]
   );
+
+  return <DaysContext.Provider value={value}>{children}</DaysContext.Provider>;
 }
 
 export function useDays() {

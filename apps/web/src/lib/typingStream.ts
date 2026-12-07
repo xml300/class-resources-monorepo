@@ -4,32 +4,26 @@ export const DEFAULT_TYPING_WPM = 200;
 const BASELINE_TYPING_WPM = 120;
 
 /**
- * Take the next unit to insert:
- * - On a newline, consumes the newline plus any leading horizontal indentation
- *   (spaces/tabs) in one instant chunk, mimicking IDE auto-indent.
- * - Otherwise, consumes a single character.
+ * Computes the next typing chunk span starting at `offset` in `text` (O(1), no string slicing).
+ * - On `\n`, consumes the newline plus any leading spaces/tabs in one chunk (IDE auto-indent).
+ * - Otherwise consumes a single character.
  */
+export function nextTypingSpan(text: string, offset: number): { end: number; isLineBreak: boolean } {
+  if (text[offset] === "\n") {
+    let end = offset + 1;
+    while (end < text.length && (text[end] === " " || text[end] === "\t")) end++;
+    return { end, isLineBreak: true };
+  }
+  return { end: offset + 1, isLineBreak: false };
+}
+
 export function takeNextTypingChunk(queue: string): {
   chunk: string;
   rest: string;
   isLineBreak: boolean;
 } {
-  if (queue[0] === "\n") {
-    let end = 1;
-    while (end < queue.length && (queue[end] === " " || queue[end] === "\t")) {
-      end += 1;
-    }
-    return {
-      chunk: queue.slice(0, end),
-      rest: queue.slice(end),
-      isLineBreak: true,
-    };
-  }
-  return {
-    chunk: queue[0],
-    rest: queue.slice(1),
-    isLineBreak: false,
-  };
+  const { end, isLineBreak } = nextTypingSpan(queue, 0);
+  return { chunk: queue.slice(0, end), rest: queue.slice(end), isLineBreak };
 }
 
 /**
@@ -47,16 +41,13 @@ export function computeCharDelayMs(
   const speedScale = BASELINE_TYPING_WPM / safeWpm;
 
   if (chunk.startsWith("\n")) {
-    const isBlockEnd = prevChar === "}" || prevChar === "\n";
-    const basePause = isBlockEnd ? 310 : 220;
+    const basePause = prevChar === "}" || prevChar === "\n" ? 310 : 220;
     const variance = jitter ? 0.8 + Math.random() * 0.45 : 1;
     return Math.max(60, Math.round(basePause * speedScale * variance));
   }
 
-  // Scaled from 45ms baseline at 120 WPM (~24-30ms at default 200 WPM)
-  const baseKeyMs = 45;
   const variance = jitter ? 0.89 + Math.random() * 0.22 : 1;
-  return Math.max(15, Math.round(baseKeyMs * speedScale * variance));
+  return Math.max(15, Math.round(45 * speedScale * variance));
 }
 
 /**
@@ -75,42 +66,26 @@ export class StreamingFenceStripper {
     if (!this.started) {
       this.startBuf += text;
       const trimmedStart = this.startBuf.trimStart();
-
-      // Still possibly building an opening ```lang\n fence
-      if (trimmedStart.length < 3 && "`".repeat(trimmedStart.length) === trimmedStart) {
-        return "";
-      }
+      if (trimmedStart.length < 3 && "`".repeat(trimmedStart.length) === trimmedStart) return "";
 
       if (trimmedStart.startsWith("```")) {
         const nlIdx = trimmedStart.indexOf("\n");
-        if (nlIdx === -1) {
-          // Wait for newline after opening fence language tag (cap wait at 40 chars)
-          if (trimmedStart.length < 40) return "";
-          this.started = true;
-          text = trimmedStart.slice(3);
-          this.startBuf = "";
-        } else {
-          this.started = true;
-          text = trimmedStart.slice(nlIdx + 1);
-          this.startBuf = "";
-        }
+        if (nlIdx === -1 && trimmedStart.length < 40) return "";
+        text = nlIdx === -1 ? trimmedStart.slice(3) : trimmedStart.slice(nlIdx + 1);
       } else {
-        this.started = true;
         text = this.startBuf;
-        this.startBuf = "";
       }
+      this.started = true;
+      this.startBuf = "";
     }
 
-    // Hold back a tiny tail window to strip a trailing ``` fence cleanly on flush
     const combined = this.tailBuf + text;
-    const hold = 8;
-    if (combined.length <= hold) {
+    if (combined.length <= 8) {
       this.tailBuf = combined;
       return "";
     }
-    const emit = combined.slice(0, combined.length - hold);
-    this.tailBuf = combined.slice(combined.length - hold);
-    return emit;
+    this.tailBuf = combined.slice(-8);
+    return combined.slice(0, -8);
   }
 
   flush(): string {
@@ -139,110 +114,99 @@ export interface TypingStreamController {
   finish: () => void;
 }
 
-export function startAiTypingStream(
-  options: TypingStreamOptions
-): TypingStreamController {
+type StreamPhase = "streaming" | "paused" | "finishing" | "stopped";
+
+export function startAiTypingStream(options: TypingStreamOptions): TypingStreamController {
   const wpm = options.wpm ?? DEFAULT_TYPING_WPM;
   const abortController = new AbortController();
   const stripper = new StreamingFenceStripper();
 
-  let queue = "";
+  let phase: StreamPhase = "streaming";
+  let buffer = "";
+  let cursor = 0;
   let networkDone = false;
-  let paused = false;
-  let stopped = false;
-  let finishing = false;
   let timerId: number | null = null;
   let lastChar = "";
   let atLineStart = false;
 
+  const remainingLength = () => buffer.length - cursor;
   const clearTimer = () => {
     if (timerId !== null) {
       window.clearTimeout(timerId);
       timerId = null;
     }
   };
+  const compactIfNeeded = () => {
+    if (cursor > 4096 && cursor >= buffer.length / 2) {
+      buffer = buffer.slice(cursor);
+      cursor = 0;
+    }
+  };
 
   const completeIfDone = () => {
-    if (stopped) return;
-    if (networkDone && queue.length === 0) {
-      clearTimer();
-      stopped = true;
-      options.onStatusChange("idle", null);
-      options.onComplete?.();
-    }
+    if (phase === "stopped" || !networkDone || remainingLength() > 0) return;
+    clearTimer();
+    phase = "stopped";
+    options.onStatusChange("idle", null);
+    options.onComplete?.();
+  };
+
+  const flushRemaining = () => {
+    if (remainingLength() === 0) return;
+    const rest = buffer.slice(cursor);
+    buffer = "";
+    cursor = 0;
+    options.onText(rest);
   };
 
   const scheduleNext = () => {
-    if (stopped || paused || timerId !== null) return;
-    if (queue.length === 0) {
-      completeIfDone();
-      return;
+    if (phase === "stopped" || phase === "paused" || timerId !== null) return;
+    if (remainingLength() === 0) return completeIfDone();
+
+    if (phase === "finishing") {
+      flushRemaining();
+      return completeIfDone();
     }
 
-    if (finishing) {
-      const rest = queue;
-      queue = "";
-      if (rest) options.onText(rest);
-      completeIfDone();
-      return;
-    }
-
-    let chunk: string;
-    let isLineBreak = false;
-
-    // If a newline ended the previous chunk and indentation arrives next, emit it instantly
-    if (atLineStart && (queue[0] === " " || queue[0] === "\t")) {
-      let end = 1;
-      while (end < queue.length && (queue[end] === " " || queue[end] === "\t")) {
-        end += 1;
-      }
-      chunk = queue.slice(0, end);
-      queue = queue.slice(end);
+    // Emit indentation arriving immediately after a newline with zero delay
+    if (atLineStart && (buffer[cursor] === " " || buffer[cursor] === "\t")) {
+      let end = cursor + 1;
+      while (end < buffer.length && (buffer[end] === " " || buffer[end] === "\t")) end++;
+      const chunk = buffer.slice(cursor, end);
+      cursor = end;
       atLineStart = false;
+      compactIfNeeded();
       options.onText(chunk);
-      if (queue.length === 0) {
-        completeIfDone();
-        return;
-      }
-      // Instant indentation — continue immediately to the first code character
-      scheduleNext();
-      return;
+      if (remainingLength() === 0) return completeIfDone();
+      return scheduleNext();
     }
 
     const prevChar = lastChar;
-    const next = takeNextTypingChunk(queue);
-    chunk = next.chunk;
-    queue = next.rest;
-    isLineBreak = next.isLineBreak;
+    const { end, isLineBreak } = nextTypingSpan(buffer, cursor);
+    const chunk = buffer.slice(cursor, end);
+    cursor = end;
+    compactIfNeeded();
+
     atLineStart = isLineBreak && chunk === "\n";
     lastChar = isLineBreak ? "\n" : chunk;
-
     options.onText(chunk);
 
-    if (queue.length === 0) {
-      completeIfDone();
-      return;
-    }
+    if (remainingLength() === 0) return completeIfDone();
 
-    const delay = computeCharDelayMs(chunk, wpm, true, prevChar);
     timerId = window.setTimeout(() => {
       timerId = null;
       scheduleNext();
-    }, delay);
+    }, computeCharDelayMs(chunk, wpm, true, prevChar));
   };
 
   const enqueue = (text: string) => {
-    if (!text || stopped) return;
-    if (finishing) {
-      options.onText(text);
-      return;
-    }
-    queue += text;
-    if (!paused && timerId === null) {
-      scheduleNext();
-    }
+    if (!text || phase === "stopped") return;
+    if (phase === "finishing") return options.onText(text);
+    buffer += text;
+    if (phase === "streaming" && timerId === null) scheduleNext();
   };
 
+  const isStopped = () => phase === "stopped";
   options.onStatusChange("streaming", null);
 
   void (async () => {
@@ -257,47 +221,31 @@ export function startAiTypingStream(
 
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(
-          typeof body.error === "string"
-            ? body.error
-            : `AI request failed (${res.status})`
-        );
+        throw new Error(typeof body.error === "string" ? body.error : `AI request failed (${res.status})`);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let sseBuffer = "";
 
-      while (!stopped) {
+      while (!isStopped()) {
         const { done, value } = await reader.read();
         if (done) break;
         sseBuffer += decoder.decode(value, { stream: true });
-
         const parts = sseBuffer.split(/\r?\n\r?\n/);
         sseBuffer = parts.pop() ?? "";
 
         for (const part of parts) {
-          const line = part
-            .split(/\r?\n/)
-            .find((l) => l.startsWith("data: "));
-          if (!line) continue;
-          const rawJson = line.slice(6).trim();
+          const line = part.split(/\r?\n/).find((l) => l.startsWith("data: "));
+          const rawJson = line?.slice(6).trim();
           if (!rawJson) continue;
-
           let parsed: { text?: string; done?: boolean; error?: string };
           try {
-            parsed = JSON.parse(rawJson) as {
-              text?: string;
-              done?: boolean;
-              error?: string;
-            };
+            parsed = JSON.parse(rawJson);
           } catch {
             continue;
           }
-
-          if (parsed.error) {
-            throw new Error(parsed.error);
-          }
+          if (parsed.error) throw new Error(parsed.error);
           if (parsed.text) {
             const clean = stripper.push(parsed.text);
             if (clean) enqueue(clean);
@@ -311,60 +259,50 @@ export function startAiTypingStream(
         }
       }
 
-      if (!stopped && !networkDone) {
+      if (!isStopped() && !networkDone) {
         const tail = stripper.flush();
         if (tail) enqueue(tail);
         networkDone = true;
         completeIfDone();
       }
     } catch (err) {
-      if (stopped || abortController.signal.aborted) return;
+      if (isStopped() || abortController.signal.aborted) return;
       clearTimer();
-      stopped = true;
-      const message =
-        err instanceof Error ? err.message : "AI streaming failed";
-      options.onStatusChange("error", message);
+      phase = "stopped";
+      options.onStatusChange("error", err instanceof Error ? err.message : "AI streaming failed");
     }
   })();
 
   return {
     pause() {
-      if (stopped || paused) return;
-      paused = true;
+      if (phase !== "streaming") return;
+      phase = "paused";
       clearTimer();
       options.onStatusChange("paused", null);
     },
     resume() {
-      if (stopped || !paused) return;
-      paused = false;
+      if (phase !== "paused") return;
+      phase = "streaming";
       options.onStatusChange("streaming", null);
       scheduleNext();
     },
     stop() {
-      if (stopped) return;
-      stopped = true;
-      paused = false;
-      queue = "";
+      if (phase === "stopped") return;
+      phase = "stopped";
+      buffer = "";
+      cursor = 0;
       clearTimer();
       abortController.abort();
       options.onStatusChange("idle", null);
       options.onComplete?.();
     },
     finish() {
-      if (stopped) return;
-      finishing = true;
-      paused = false;
+      if (phase === "stopped") return;
+      phase = "finishing";
       clearTimer();
-      if (queue.length > 0) {
-        const rest = queue;
-        queue = "";
-        options.onText(rest);
-      }
-      if (networkDone) {
-        completeIfDone();
-      } else {
-        options.onStatusChange("streaming", null);
-      }
+      flushRemaining();
+      if (networkDone) completeIfDone();
+      else options.onStatusChange("streaming", null);
     },
   };
 }
