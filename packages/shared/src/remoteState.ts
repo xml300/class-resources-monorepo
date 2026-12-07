@@ -142,7 +142,11 @@ export type RemoteStatePatch = { type: "state_patch" } & Partial<
   editor?: RemoteEditorPatch;
 };
 
-export type RemoteHostMessage = RemoteStateSnapshot | RemoteStatePatch | { type: "room_closed" };
+export type RemoteHostMessage =
+  | RemoteStateSnapshot
+  | RemoteStatePatch
+  | { type: "room_closed" }
+  | { type: "pong" };
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;

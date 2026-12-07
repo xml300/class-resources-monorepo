@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Presentation, Search } from "lucide-react";
 import { isGoogleSlidesUrl } from "@repo/shared";
@@ -26,14 +26,17 @@ export function SlidesPage() {
     [activeDay]
   );
 
-  const loadDeck = (url: string, title?: string) => {
-    const trimmed = url.trim();
-    if (!trimmed) return;
-    const deckTitle = title?.trim() || "Google Slides Presentation";
-    setInputUrl(trimmed);
-    setActiveDeck({ url: trimmed, title: deckTitle });
-    setSearchParams({ url: trimmed, title: deckTitle }, { replace: true });
-  };
+  const loadDeck = useCallback(
+    (url: string, title?: string) => {
+      const trimmed = url.trim();
+      if (!trimmed) return;
+      const deckTitle = title?.trim() || "Google Slides Presentation";
+      setInputUrl(trimmed);
+      setActiveDeck({ url: trimmed, title: deckTitle });
+      setSearchParams({ url: trimmed, title: deckTitle }, { replace: true });
+    },
+    [setSearchParams]
+  );
 
   // Auto-load the active day's first slide deck when day changes and no explicit URL param is set
   useEffect(() => {

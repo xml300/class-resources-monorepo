@@ -6,9 +6,14 @@ import {
   type WebRtcSignalPayload,
 } from "@repo/shared";
 
-const ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
 const ICE_BATCH_DELAY_MS = 60;
 const SNAPSHOT_COALESCE_MS = 40;
+const SSE_RECONNECT_BASE_MS = 1500;
+const SSE_RECONNECT_MAX_MS = 10_000;
 
 export type HostStatus = "idle" | "starting" | "hosting" | "error";
 
@@ -16,6 +21,8 @@ interface PeerEntry {
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   open: boolean;
+  remoteDescSet: boolean;
+  remoteIceQueue: RTCIceCandidateInit[];
   lastSnapshot: RemoteStateSnapshot | null;
   iceQueue: RTCIceCandidateInit[];
   iceFlushTimer: number | null;
@@ -39,6 +46,8 @@ export class HostPeerManager {
   private startAbort: AbortController | null = null;
   private startTimer: number | null = null;
   private sseTimer: number | null = null;
+  private sseReconnectTimer: number | null = null;
+  private sseReconnectAttempts = 0;
   private broadcastTimer: number | null = null;
   private readonly peers = new Map<string, PeerEntry>();
 
@@ -52,6 +61,7 @@ export class HostPeerManager {
   private clearStartTimers() {
     if (this.startTimer !== null) { window.clearTimeout(this.startTimer); this.startTimer = null; }
     if (this.sseTimer !== null) { window.clearTimeout(this.sseTimer); this.sseTimer = null; }
+    if (this.sseReconnectTimer !== null) { window.clearTimeout(this.sseReconnectTimer); this.sseReconnectTimer = null; }
   }
 
   private syncConnectedCount() {
@@ -113,10 +123,26 @@ export class HostPeerManager {
     if (!existing) return;
     if (existing.iceFlushTimer !== null) window.clearTimeout(existing.iceFlushTimer);
     existing.iceQueue.length = 0;
+    existing.remoteIceQueue.length = 0;
     try { existing.dc?.close(); } catch { /* ignore */ }
     try { existing.pc.close(); } catch { /* ignore */ }
     this.peers.delete(clientId);
     this.syncConnectedCount();
+  }
+
+  private async addRemoteCandidates(peer: PeerEntry, candidates: RTCIceCandidateInit[]) {
+    for (const cand of candidates) {
+      if (!cand) continue;
+      if (!peer.remoteDescSet) {
+        peer.remoteIceQueue.push(cand);
+      } else {
+        try {
+          await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
+        } catch {
+          // ignore stale or invalid candidate
+        }
+      }
+    }
   }
 
   private async createPeer(code: string, hostToken: string, clientId: string) {
@@ -124,7 +150,16 @@ export class HostPeerManager {
 
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const dc = pc.createDataChannel("remote-control", { ordered: true });
-    const entry: PeerEntry = { pc, dc, open: false, lastSnapshot: null, iceQueue: [], iceFlushTimer: null };
+    const entry: PeerEntry = {
+      pc,
+      dc,
+      open: false,
+      remoteDescSet: false,
+      remoteIceQueue: [],
+      lastSnapshot: null,
+      iceQueue: [],
+      iceFlushTimer: null,
+    };
     this.peers.set(clientId, entry);
 
     const flushIce = () => {
@@ -150,7 +185,12 @@ export class HostPeerManager {
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") {
+      if (pc.connectionState === "connected" && entry.dc?.readyState === "open") {
+        if (!entry.open) {
+          entry.open = true;
+          this.syncConnectedCount();
+        }
+      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
         entry.open = false;
         this.syncConnectedCount();
       }
@@ -173,7 +213,12 @@ export class HostPeerManager {
 
     dc.onmessage = (ev) => {
       try {
-        const parsed = remoteCommandSchema.safeParse(JSON.parse(String(ev.data)));
+        const raw = JSON.parse(String(ev.data)) as { type?: string };
+        if (raw?.type === "ping") {
+          if (dc.readyState === "open") dc.send('{"type":"pong"}');
+          return;
+        }
+        const parsed = remoteCommandSchema.safeParse(raw);
         if (parsed.success) this.cb.onCommand(parsed.data, clientId);
       } catch {
         // ignore malformed messages
@@ -183,6 +228,63 @@ export class HostPeerManager {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await this.sendSignal(code, hostToken, clientId, "offer", { type: offer.type, sdp: offer.sdp });
+  }
+
+  private openSignalingStream(code: string, hostToken: string, isReconnect: boolean) {
+    if (this.es) { this.es.close(); this.es = null; }
+
+    const es = new EventSource(
+      `/api/webrtc/rooms/${encodeURIComponent(code)}/events?role=host&hostToken=${encodeURIComponent(hostToken)}`
+    );
+    this.es = es;
+
+    const markHosting = () => {
+      if (this.es !== es) return;
+      this.sseReconnectAttempts = 0;
+      if (this.sseTimer !== null) { window.clearTimeout(this.sseTimer); this.sseTimer = null; }
+      if (this.status !== "hosting") {
+        this.clearStartTimers();
+        this.setStatus("hosting", null);
+        this.cb.onLog(`Hosting room ${code}`);
+      }
+    };
+
+    if (!isReconnect) {
+      this.sseTimer = window.setTimeout(() => {
+        if (this.status !== "hosting" && this.es === es) {
+          es.close();
+          this.es = null;
+          this.setStatus("error", "Timed out connecting to signaling server. Please retry.");
+        }
+      }, 10_000);
+    }
+
+    es.onopen = markHosting;
+    es.addEventListener("connected", markHosting);
+    es.addEventListener("signal", (event) => {
+      void this.handleSignalEvent(code, hostToken, (event as MessageEvent).data);
+    });
+    es.onerror = () => {
+      if (this.es !== es) return;
+      if (this.status !== "hosting") {
+        this.clearStartTimers();
+        es.close();
+        this.es = null;
+        this.setStatus("error", "Signaling connection failed. Please retry.");
+        return;
+      }
+      if (es.readyState === EventSource.CLOSED) {
+        this.es = null;
+        const delay = Math.min(SSE_RECONNECT_MAX_MS, SSE_RECONNECT_BASE_MS * Math.pow(1.6, this.sseReconnectAttempts));
+        this.sseReconnectAttempts += 1;
+        this.sseReconnectTimer = window.setTimeout(() => {
+          this.sseReconnectTimer = null;
+          if (this.status === "hosting" && this.roomCode === code && this.hostToken === hostToken) {
+            this.openSignalingStream(code, hostToken, true);
+          }
+        }, delay);
+      }
+    };
   }
 
   async start(): Promise<void> {
@@ -201,39 +303,9 @@ export class HostPeerManager {
 
       this.roomCode = data.code;
       this.hostToken = data.hostToken;
+      this.sseReconnectAttempts = 0;
       this.cb.onRoomCodeChange(data.code);
-
-      const es = new EventSource(
-        `/api/webrtc/rooms/${encodeURIComponent(data.code)}/events?role=host&hostToken=${encodeURIComponent(data.hostToken)}`
-      );
-      this.es = es;
-
-      const markHosting = () => {
-        if (this.status === "hosting" || this.es !== es) return;
-        this.clearStartTimers();
-        this.setStatus("hosting", null);
-        this.cb.onLog(`Hosting room ${data.code}`);
-      };
-
-      this.sseTimer = window.setTimeout(() => {
-        if (this.status !== "hosting" && this.es === es) {
-          es.close();
-          this.es = null;
-          this.setStatus("error", "Timed out connecting to signaling server. Please retry.");
-        }
-      }, 10_000);
-
-      es.onopen = markHosting;
-      es.addEventListener("connected", markHosting);
-      es.addEventListener("signal", (event) => {
-        void this.handleSignalEvent(data.code, data.hostToken, (event as MessageEvent).data);
-      });
-      es.onerror = () => {
-        if (this.status !== "hosting" || es.readyState === EventSource.CLOSED) {
-          this.clearStartTimers();
-          this.setStatus("error", "Signaling connection failed. Please retry.");
-        }
-      };
+      this.openSignalingStream(data.code, data.hostToken, false);
     } catch (err) {
       this.clearStartTimers();
       if (this.startAbort !== abort) return; // intentionally stopped
@@ -263,18 +335,20 @@ export class HostPeerManager {
         const peer = this.peers.get(env.clientId);
         if (peer && env.payload) {
           await peer.pc.setRemoteDescription(new RTCSessionDescription(env.payload as RTCSessionDescriptionInit));
+          peer.remoteDescSet = true;
+          if (peer.remoteIceQueue.length > 0) {
+            await this.addRemoteCandidates(peer, peer.remoteIceQueue.splice(0));
+          }
         }
       } else if (env.kind === "ice-candidate") {
         const peer = this.peers.get(env.clientId);
         if (peer && env.payload) {
-          await peer.pc.addIceCandidate(new RTCIceCandidate(env.payload as RTCIceCandidateInit));
+          await this.addRemoteCandidates(peer, [env.payload as RTCIceCandidateInit]);
         }
       } else if (env.kind === "ice-candidates") {
         const peer = this.peers.get(env.clientId);
         if (peer && Array.isArray(env.payload)) {
-          for (const cand of env.payload as RTCIceCandidateInit[]) {
-            if (cand) await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
-          }
+          await this.addRemoteCandidates(peer, env.payload as RTCIceCandidateInit[]);
         }
       } else if (env.kind === "client-leave") {
         this.cleanupPeer(env.clientId);

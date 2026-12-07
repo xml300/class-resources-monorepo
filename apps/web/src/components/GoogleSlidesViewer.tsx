@@ -153,22 +153,24 @@ export function GoogleSlidesViewer({
     };
   }, [presentationId, mode, reloadNonce]);
 
-  // Render current slide onto canvas
+  // Render current slide onto canvas (via offscreen buffer to prevent black flashes and concurrent-canvas errors)
   useEffect(() => {
-    if (!pdfDoc || mode !== "pdf" || !canvasRef.current) return;
+    if (!pdfDoc || loading || mode !== "pdf" || !canvasRef.current) return;
     let cancelled = false;
 
-    const cancelActiveRender = () => {
-      if (renderTaskRef.current) {
-        try { renderTaskRef.current.cancel(); } catch { /* ignore */ }
-        renderTaskRef.current = null;
-      }
+    const cancelActiveRender = async () => {
+      const active = renderTaskRef.current;
+      if (!active) return;
+      renderTaskRef.current = null;
+      try { active.cancel(); } catch { /* ignore */ }
+      try { await active.promise; } catch { /* ignore cancellation rejection */ }
     };
 
     (async () => {
       try {
         setRendering(true);
-        cancelActiveRender();
+        await cancelActiveRender();
+        if (cancelled || !canvasRef.current) return;
 
         const page = await pdfDoc.getPage(currentSlide);
         if (cancelled || !canvasRef.current) return;
@@ -179,18 +181,26 @@ export function GoogleSlidesViewer({
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({ scale: cssScale * dpr });
 
+        const offscreen = document.createElement("canvas");
+        offscreen.width = Math.floor(viewport.width);
+        offscreen.height = Math.floor(viewport.height);
+        const offCtx = offscreen.getContext("2d");
+        if (!offCtx) return;
+
+        const task = page.render({ canvasContext: offCtx, viewport, canvas: offscreen });
+        renderTaskRef.current = task;
+        await task.promise;
+        if (renderTaskRef.current === task) renderTaskRef.current = null;
+        if (cancelled || !canvasRef.current) return;
+
         const canvas = canvasRef.current;
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
-
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
+        canvas.width = offscreen.width;
+        canvas.height = offscreen.height;
         canvas.style.width = `${Math.floor(baseViewport.width * cssScale)}px`;
         canvas.style.height = `${Math.floor(baseViewport.height * cssScale)}px`;
-
-        const task = page.render({ canvasContext: ctx, viewport, canvas });
-        renderTaskRef.current = task;
-        await task.promise;
+        ctx.drawImage(offscreen, 0, 0);
       } catch (err) {
         if (!cancelled && !(err instanceof Error && err.name === "RenderingCancelledException")) {
           console.error("Slide render error:", err);
@@ -202,9 +212,9 @@ export function GoogleSlidesViewer({
 
     return () => {
       cancelled = true;
-      cancelActiveRender();
+      void cancelActiveRender();
     };
-  }, [pdfDoc, currentSlide, stageWidth, mode]);
+  }, [pdfDoc, loading, currentSlide, stageWidth, mode]);
 
   const goNext = useCallback(() => {
     setCurrentSlide((prev) =>
