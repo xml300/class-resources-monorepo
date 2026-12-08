@@ -237,6 +237,8 @@ export interface MiniProjectDTO {
   updatedAt: string;
 }
 
+export const PUBLISH_NOW = "now" as const;
+
 export type PublishStatus = "published" | "scheduled" | "draft";
 
 export function getPublishStatus(
@@ -244,6 +246,7 @@ export function getPublishStatus(
   now: Date = new Date()
 ): PublishStatus {
   if (!publishedAt) return "draft";
+  if (publishedAt === PUBLISH_NOW) return "published";
   const ts = new Date(publishedAt).getTime();
   if (Number.isNaN(ts)) return "draft";
   return ts <= now.getTime() ? "published" : "scheduled";

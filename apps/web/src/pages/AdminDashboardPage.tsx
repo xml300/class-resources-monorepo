@@ -12,7 +12,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import type { DayWithResourcesDTO } from "@repo/shared";
+import { PUBLISH_NOW, type DayWithResourcesDTO } from "@repo/shared";
 import { api } from "../lib/api";
 import { useClickOutside } from "../hooks/useClickOutside";
 import { useDeleteConfirm, usePublishToggle } from "../hooks/useAdminCrud";
@@ -42,7 +42,7 @@ const emptyDayForm = (dayNumber: number): DayFormState => ({
   title: "",
   date: "",
   summary: "",
-  publishedAt: new Date().toISOString(),
+  publishedAt: PUBLISH_NOW,
   password: "",
   clearPassword: false,
 });

@@ -186,6 +186,15 @@ export function suggestRunCommand(
     }
   }
 
+  const firstHtml = files.find((f) => /\.(html|htm)$/i.test(f.path));
+  if (firstHtml) return "static";
+
+  const firstTs = files.find((f) => /\.(ts|tsx|mts|cts)$/i.test(f.path));
+  if (firstTs) return `npx --yes tsx ${firstTs.path}`;
+
+  const firstJs = files.find((f) => /\.(js|jsx|mjs|cjs)$/i.test(f.path));
+  if (firstJs) return `node ${firstJs.path}`;
+
   return null;
 }
 

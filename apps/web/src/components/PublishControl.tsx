@@ -1,5 +1,5 @@
 import { Clock, Eye, EyeOff, Loader2 } from "lucide-react";
-import { getPublishStatus } from "@repo/shared";
+import { PUBLISH_NOW, getPublishStatus } from "@repo/shared";
 import {
   formatPublishDateTime,
   fromDatetimeLocalValue,
@@ -94,7 +94,7 @@ export function PublishControl({ value, onChange }: PublishControlProps) {
     value === null ? "draft" : status === "scheduled" ? "schedule" : "now";
 
   const setDraft = () => onChange(null);
-  const setNow = () => onChange(new Date().toISOString());
+  const setNow = () => onChange(PUBLISH_NOW);
   const setSchedule = () => {
     if (value && getPublishStatus(value) === "scheduled") return;
     const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);

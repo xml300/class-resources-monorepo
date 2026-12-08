@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -82,6 +83,15 @@ export function DaysProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refreshDays().finally(() => setLoading(false));
   }, [refreshDays]);
+
+  const isAdminRoute = location.pathname.startsWith("/admin");
+  const prevWasAdminRef = useRef(isAdminRoute);
+  useEffect(() => {
+    if (prevWasAdminRef.current && !isAdminRoute) {
+      void refreshDays();
+    }
+    prevWasAdminRef.current = isAdminRoute;
+  }, [isAdminRoute, refreshDays]);
 
   const targetDayNumber = hasValidDayParam ? dayParam : selectedDayNumber;
   const activeDay =

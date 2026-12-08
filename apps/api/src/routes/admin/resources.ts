@@ -14,6 +14,7 @@ import {
   buildResourceFileRows,
   formatPullResult,
   parseBody,
+  resolvePublishedAt,
 } from "../../lib/routeHelpers.js";
 import { pullFilesFromGithub } from "../../services/githubPull.js";
 import { pushFilesToGithub } from "../../services/githubPush.js";
@@ -48,7 +49,7 @@ adminResourcesRouter.post("/days/:dayId/resources", async (req, res, next) => {
           githubBranch: data.githubBranch ?? null,
           githubPath: data.githubPath ?? null,
           order: data.order,
-          publishedAt: data.publishedAt ? new Date(data.publishedAt) : null,
+          publishedAt: resolvePublishedAt(data.publishedAt),
         })
         .returning();
 
@@ -96,7 +97,7 @@ adminResourcesRouter.patch("/resources/:id", async (req, res, next) => {
       if (data[key] !== undefined) updates[key] = data[key] ?? null;
     }
     if (data.publishedAt !== undefined) {
-      updates.publishedAt = data.publishedAt ? new Date(data.publishedAt) : null;
+      updates.publishedAt = resolvePublishedAt(data.publishedAt);
     }
 
     const updated = await db.transaction(async (tx) => {
@@ -300,7 +301,7 @@ adminResourcesRouter.post("/days/:dayId/pull-github", async (req, res, next) => 
           githubPushedAt: new Date(pulled.pulledAt),
           order: nextOrder,
           publishedAt:
-            data.publishedAt !== undefined ? (data.publishedAt ? new Date(data.publishedAt) : null) : new Date(),
+            data.publishedAt !== undefined ? resolvePublishedAt(data.publishedAt) : new Date(),
         })
         .returning();
 

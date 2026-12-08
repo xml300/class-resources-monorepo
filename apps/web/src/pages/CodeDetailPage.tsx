@@ -16,8 +16,8 @@ import {
 } from "@repo/shared";
 import { api } from "../lib/api";
 import { isGithubRepoUrl } from "../lib/resourceUtils";
+import { buildSingleFileWorkspace } from "../lib/singleFileWorkspace";
 import { useDays } from "../context/DaysContext";
-import { CodeBlock } from "../components/CodeBlock";
 import { CodeFolderWorkspace } from "../components/CodeFolderWorkspace";
 import { StudentSidebar, useStudentSidebar } from "../layouts/StudentLayout";
 import { PageState } from "../components/PageState";
@@ -85,11 +85,39 @@ export function CodeDetailPage() {
   }, [id, syncActiveDayNumber]);
 
   const availableCodeWorkspaces = useMemo(() => {
-    const folders = allCode
-      .filter((item) => (item.fileCount ?? 0) > 0 || item.id === resource?.id)
-      .map((item) => ({ id: item.id, title: item.title }));
-    return folders.length > 0 ? folders : resource ? [{ id: resource.id, title: resource.title }] : [];
+    const items = allCode.map((item) => ({ id: item.id, title: item.title }));
+    return items.length > 0 ? items : resource ? [{ id: resource.id, title: resource.title }] : [];
   }, [allCode, resource]);
+
+  const codeBody = resource ? (resource.content ?? fetchedCode) : null;
+  const resolvedLanguage = useMemo(
+    () =>
+      resource
+        ? inferCodeLanguage(resource.filename || resource.url, resource.language, codeBody)
+        : null,
+    [resource, codeBody]
+  );
+  const inferredFilename = useMemo(
+    () =>
+      resource
+        ? resource.filename ||
+          (resource.url?.startsWith("/uploads/")
+            ? resource.url.split("/").pop()?.replace(/^\d+-/, "") ?? null
+            : null)
+        : null,
+    [resource]
+  );
+
+  const folderFiles = resource?.files ?? [];
+  const isCodeFolder = folderFiles.length > 0;
+  const workspaceFiles = useMemo(() => {
+    if (!resource) return [];
+    if (resource.files && resource.files.length > 0) return resource.files;
+    if (codeBody) {
+      return buildSingleFileWorkspace(resource, codeBody, inferredFilename, resolvedLanguage);
+    }
+    return [];
+  }, [resource, codeBody, inferredFilename, resolvedLanguage]);
 
   const handleSelectResource = useCallback(
     (targetId: string) => {
@@ -122,19 +150,6 @@ export function CodeDetailPage() {
     );
   }
 
-  const folderFiles = resource.files ?? [];
-  const isCodeFolder = folderFiles.length > 0;
-  const codeBody = resource.content ?? fetchedCode;
-  const resolvedLanguage = inferCodeLanguage(
-    resource.filename || resource.url,
-    resource.language,
-    codeBody
-  );
-  const inferredFilename =
-    resource.filename ||
-    (resource.url?.startsWith("/uploads/")
-      ? resource.url.split("/").pop()?.replace(/^\d+-/, "") ?? null
-      : null);
   const canPullGithubLink = Boolean(resource.githubRepoUrl || isGithubRepoUrl(resource.url));
 
   return (
@@ -264,28 +279,19 @@ export function CodeDetailPage() {
         )}
       </div>
 
-      {/* Code Viewer */}
-      {isCodeFolder ? (
-        <CodeFolderWorkspace
-          resource={resource}
-          files={folderFiles}
-          availableResources={availableCodeWorkspaces}
-          onSelectResource={handleSelectResource}
-          onResourceUpdated={setResource}
-        />
-      ) : fetchingRemote ? (
+      {/* Code Workspace */}
+      {fetchingRemote ? (
         <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-12 text-sm text-zinc-400">
           <div className="h-5 w-5 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
           Loading code file...
         </div>
-      ) : codeBody ? (
-        <CodeBlock
-          code={codeBody}
-          language={resolvedLanguage ?? resource.language}
-          filename={inferredFilename}
-          title={resource.title}
-          defaultShowLineNumbers
-          allowDownload
+      ) : workspaceFiles.length > 0 ? (
+        <CodeFolderWorkspace
+          resource={resource}
+          files={workspaceFiles}
+          availableResources={availableCodeWorkspaces}
+          onSelectResource={handleSelectResource}
+          onResourceUpdated={setResource}
         />
       ) : (
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 text-center">

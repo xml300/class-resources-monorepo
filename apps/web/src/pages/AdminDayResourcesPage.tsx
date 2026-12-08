@@ -15,6 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  PUBLISH_NOW,
   getPublishStatus,
   type DayWithResourcesDTO,
   type GithubStatusDTO,
@@ -90,7 +91,7 @@ export function AdminDayResourcesPage() {
     setTogglingDay(true);
     try {
       const isLive = getPublishStatus(day.publishedAt) === "published";
-      await api.updateDay(day.id, { publishedAt: isLive ? null : new Date().toISOString() });
+      await api.updateDay(day.id, { publishedAt: isLive ? null : PUBLISH_NOW });
       await loadDay();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update day");

@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import { createMiniProjectSchema, updateMiniProjectSchema } from "@repo/shared";
 import { db } from "../../db/index.js";
 import { miniProjects } from "../../db/schema.js";
-import { parseBody } from "../../lib/routeHelpers.js";
+import { parseBody, resolvePublishedAt } from "../../lib/routeHelpers.js";
 
 export const adminMiniProjectsRouter = Router();
 
@@ -63,7 +63,7 @@ adminMiniProjectsRouter.post("/mini-projects", async (req, res, next) => {
         tags: d.tags ?? [],
         dueDate: d.dueDate ? new Date(d.dueDate) : null,
         order: d.order,
-        publishedAt: d.publishedAt ? new Date(d.publishedAt) : null,
+        publishedAt: resolvePublishedAt(d.publishedAt),
       })
       .returning();
 
@@ -93,7 +93,7 @@ adminMiniProjectsRouter.patch("/mini-projects/:id", async (req, res, next) => {
       if (d[key] !== undefined) updates[key] = d[key] || null;
     }
     if (d.dueDate !== undefined) updates.dueDate = d.dueDate ? new Date(d.dueDate) : null;
-    if (d.publishedAt !== undefined) updates.publishedAt = d.publishedAt ? new Date(d.publishedAt) : null;
+    if (d.publishedAt !== undefined) updates.publishedAt = resolvePublishedAt(d.publishedAt);
 
     const [updated] = await db
       .update(miniProjects)

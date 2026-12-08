@@ -1,8 +1,24 @@
 import type { Request, Response } from "express";
 import type { z, ZodTypeAny } from "zod";
-import { inferCodeLanguage, type PullFromGithubResultDTO, type ResourceFileInput } from "@repo/shared";
+import {
+  PUBLISH_NOW,
+  inferCodeLanguage,
+  type PullFromGithubResultDTO,
+  type ResourceFileInput,
+} from "@repo/shared";
 import { getPasswordFingerprint, readUnlockedDaysCookie } from "./dayPassword.js";
 import type { PullFilesFromGithubResult } from "../services/githubPull.js";
+
+/** Resolves a publishedAt input ("now", ISO string, or null) using the server clock for "now". */
+export function resolvePublishedAt(
+  value: string | null | undefined,
+  now: Date = new Date()
+): Date | null {
+  if (!value) return null;
+  if (value === PUBLISH_NOW) return now;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 
 /** Validates req.body against a Zod schema; writes 400 and returns null on failure. */
 export function parseBody<T extends ZodTypeAny>(

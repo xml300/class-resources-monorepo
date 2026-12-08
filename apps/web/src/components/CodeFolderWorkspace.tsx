@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Copy, Download, DownloadCloud, ExternalLink, FileCode2,
-  Folder, FolderOpen, GitBranch, Globe, Play, RefreshCw, RotateCcw, Square,
+  FilePlus, Folder, FolderOpen, FolderPlus, GitBranch, Globe, Play, RefreshCw, RotateCcw, Square,
   Terminal, Trash2, Zap,
 } from "lucide-react";
 import { inferCodeLanguage, type ResourceFileDTO, type ResourceWithDayDTO } from "@repo/shared";
@@ -42,14 +42,15 @@ const normalizePath = (raw: string) =>
 const PREFERRED_ENTRY_FILES = [
   "src/App.tsx", "src/App.jsx", "src/index.ts", "src/index.js", "src/main.ts", "src/main.js",
   "index.ts", "index.js", "server.ts", "server.js", "app.ts", "app.js",
-  "index.html", "README.md", "package.json",
+  "index.html",
 ];
 
 function pickInitialFile(files: Array<{ path: string }>): string {
   for (const candidate of PREFERRED_ENTRY_FILES) {
     if (files.some((f) => f.path === candidate)) return candidate;
   }
-  return files[0]?.path ?? "";
+  const firstCodeFile = files.find((f) => f.path !== "package.json" && f.path !== "README.md");
+  return firstCodeFile?.path ?? files[0]?.path ?? "";
 }
 
 export function CodeFolderWorkspace({
@@ -79,6 +80,8 @@ export function CodeFolderWorkspace({
   const [previewPath, setPreviewPath] = useState("/");
   const [previewPathInput, setPreviewPathInput] = useState("/");
   const [bottomTab, setBottomTab] = useState<"console" | "preview" | "api">("console");
+  const [creatingEntry, setCreatingEntry] = useState<"file" | "folder" | null>(null);
+  const [newEntryPath, setNewEntryPath] = useState("");
   const [pullingGithub, setPullingGithub] = useState(false);
   const [pullFeedback, setPullFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
 
@@ -636,7 +639,56 @@ export function CodeFolderWorkspace({
         <div className="max-h-64 overflow-y-auto border-b border-zinc-800 bg-zinc-900/60 p-2 lg:max-h-[480px] lg:border-r lg:border-b-0">
           <div className="mb-1.5 flex items-center justify-between px-2 py-1">
             <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">Files ({localFiles.length})</span>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => { setCreatingEntry((cur) => (cur === "file" ? null : "file")); setNewEntryPath(""); }}
+                title="New file"
+                aria-label="New file"
+                className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300"
+              >
+                <FilePlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => { setCreatingEntry((cur) => (cur === "folder" ? null : "folder")); setNewEntryPath(""); }}
+                title="New folder"
+                aria-label="New folder"
+                className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+          {creatingEntry && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newEntryPath.trim()) {
+                  if (creatingEntry === "file") createFilePath(newEntryPath);
+                  else createFolderPath(newEntryPath);
+                }
+                setCreatingEntry(null);
+                setNewEntryPath("");
+              }}
+              className="mb-2 px-1"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newEntryPath}
+                onChange={(e) => setNewEntryPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCreatingEntry(null);
+                    setNewEntryPath("");
+                  }
+                }}
+                placeholder={creatingEntry === "file" ? "e.g., src/routes.ts" : "e.g., src/utils"}
+                className="w-full rounded-md border border-emerald-700/70 bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              />
+            </form>
+          )}
           <div className="space-y-0.5">{renderTree(tree)}</div>
         </div>
 

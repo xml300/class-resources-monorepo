@@ -7,6 +7,7 @@ import { hashDayPassword } from "../../lib/dayPassword.js";
 import {
   isPgUniqueViolation,
   parseBody,
+  resolvePublishedAt,
   serializeResource,
 } from "../../lib/routeHelpers.js";
 
@@ -70,7 +71,7 @@ adminDaysRouter.post("/days", async (req, res, next) => {
         date: data.date ? new Date(data.date) : null,
         summary: data.summary ?? null,
         passwordHash,
-        publishedAt: data.publishedAt ? new Date(data.publishedAt) : null,
+        publishedAt: resolvePublishedAt(data.publishedAt),
       })
       .returning();
 
@@ -93,7 +94,7 @@ adminDaysRouter.patch("/days/:id", async (req, res, next) => {
 
     const now = new Date();
     const nextPublishedAt =
-      data.publishedAt !== undefined ? (data.publishedAt ? new Date(data.publishedAt) : null) : undefined;
+      data.publishedAt !== undefined ? resolvePublishedAt(data.publishedAt, now) : undefined;
 
     const updates: Record<string, unknown> = { updatedAt: now };
     if (data.dayNumber !== undefined) updates.dayNumber = data.dayNumber;

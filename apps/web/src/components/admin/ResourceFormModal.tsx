@@ -3,6 +3,7 @@ import { Code2, FolderCode, FolderUp, GitBranch, Link2, Terminal, Upload } from 
 import {
   CODE_LANGUAGES,
   CODE_LANGUAGE_LABELS,
+  PUBLISH_NOW,
   RESOURCE_TYPES,
   RESOURCE_TYPE_LABELS,
   inferCodeLanguage,
@@ -81,7 +82,7 @@ function buildInitialForm(res: ResourceDTO | null, gh: GithubStatusDTO | null): 
       githubPath: "",
       pushToGithubOnSave: false,
       codeInputMode: "link",
-      publishedAt: new Date().toISOString(),
+      publishedAt: PUBLISH_NOW,
     };
   }
   const hasFolder = res.type === "CODE" && (res.fileCount ?? 0) > 0;

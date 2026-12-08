@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { getPublishStatus } from "@repo/shared";
+import { PUBLISH_NOW, getPublishStatus } from "@repo/shared";
 
 /** Shared publish/unpublish toggle state for admin list pages. */
 export function usePublishToggle<T extends { id: string; publishedAt: string | null }>(
@@ -14,7 +14,7 @@ export function usePublishToggle<T extends { id: string; publishedAt: string | n
       setTogglingId(item.id);
       try {
         const isLive = getPublishStatus(item.publishedAt) === "published";
-        await updateFn(item.id, isLive ? null : new Date().toISOString());
+        await updateFn(item.id, isLive ? null : PUBLISH_NOW);
         await onSuccess();
       } catch (err) {
         onError(err instanceof Error ? err.message : "Failed to update status");

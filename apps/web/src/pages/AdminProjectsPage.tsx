@@ -3,6 +3,7 @@ import { Clock, Pencil, Plus, Rocket, Trash2, Upload } from "lucide-react";
 import {
   PROJECT_DIFFICULTIES,
   PROJECT_DIFFICULTY_LABELS,
+  PUBLISH_NOW,
   type DayWithResourcesDTO,
   type MiniProjectDTO,
   type MiniProjectMilestone,
@@ -66,7 +67,7 @@ const emptyForm = (nextOrder: number): ProjectFormState => ({
   tagsText: "",
   dueDate: "",
   order: nextOrder,
-  publishedAt: new Date().toISOString(),
+  publishedAt: PUBLISH_NOW,
 });
 
 export function AdminProjectsPage() {

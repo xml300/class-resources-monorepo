@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { CheckCircle2, DownloadCloud, ExternalLink, UploadCloud } from "lucide-react";
-import type {
-  GithubStatusDTO,
-  PullFromGithubResultDTO,
-  PushToGithubResultDTO,
-  ResourceDTO,
+import {
+  PUBLISH_NOW,
+  type GithubStatusDTO,
+  type PullFromGithubResultDTO,
+  type PushToGithubResultDTO,
+  type ResourceDTO,
 } from "@repo/shared";
 import { api } from "../lib/api";
 import { slugifyFolderName } from "../lib/folderUpload";
@@ -86,7 +87,7 @@ export function GithubSyncModal(props: GithubSyncModalProps) {
               branch: branch.trim() || undefined,
               targetPath: targetPath.trim(),
               runCommand: runCommand.trim() || null,
-              publishedAt: new Date().toISOString(),
+              publishedAt: PUBLISH_NOW,
             });
         setResult(res);
         props.onDone(res);
