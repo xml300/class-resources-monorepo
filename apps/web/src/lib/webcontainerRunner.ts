@@ -110,13 +110,27 @@ export function isWebContainerSupported(): {
     return {
       supported: false,
       reason:
-        "Cross-Origin Isolation (COOP/COEP) is not enabled in this browser context. Reload the page or open it directly in a modern browser.",
+        "Cross-Origin Isolation (COOP/COEP) is not enabled in this browser context. Reload the page or open it over HTTPS/localhost in a modern browser.",
     };
   }
   if (typeof SharedArrayBuffer === "undefined") {
     return {
       supported: false,
       reason: "SharedArrayBuffer is unavailable in this browser.",
+    };
+  }
+  if (typeof WebAssembly === "undefined") {
+    return {
+      supported: false,
+      reason:
+        "WebAssembly is disabled in this browser. In Microsoft Edge, open edge://settings/privacy → 'Enhance your security on the web' and set it to Balanced or add an exception for this site and stackblitz.com.",
+    };
+  }
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return {
+      supported: false,
+      reason:
+        "Service Workers are unavailable in this browser context (check third-party cookie / privacy settings).",
     };
   }
   return { supported: true };
@@ -660,6 +674,24 @@ let lastWorkerPerf: {
   workerTotalMs: number;
 } | null = null;
 
+const WEBCONTAINER_BOOT_TIMEOUT_MS = 25_000;
+
+function bootWebContainerWithTimeout(): Promise<WebContainer> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          "WebContainer timed out while booting. On Microsoft Edge, check edge://settings/privacy ('Enhance your security on the web' can disable WebAssembly, and Tracking Prevention / blocked third-party cookies can block stackblitz.com & *.webcontainer-api.io Service Workers)."
+        )
+      );
+    }, WEBCONTAINER_BOOT_TIMEOUT_MS);
+  });
+  return Promise.race([WebContainer.boot(), timeoutPromise]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
 export async function bootSharedWebContainer(
   onStatus?: (status: RunnerStatus) => void
 ): Promise<WebContainer> {
@@ -674,7 +706,7 @@ export async function bootSharedWebContainer(
     onStatus?.("booting");
     const perf = startPerfRun("boot");
     bootPromise = perf
-      .measure("bootMs", () => WebContainer.boot())
+      .measure("bootMs", () => bootWebContainerWithTimeout())
       .then((wc) => {
         perf.finish();
         return wc;

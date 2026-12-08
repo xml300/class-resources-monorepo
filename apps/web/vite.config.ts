@@ -27,7 +27,7 @@ export default defineConfig({
     __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
   },
   build: {
-    target: "es2022",
+    target: ["es2022", "chrome111", "edge111"],
     rollupOptions: {
       output: {
         entryFileNames: "assets/[name]-[hash].js",

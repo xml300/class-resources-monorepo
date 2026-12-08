@@ -95,25 +95,32 @@ export function useProjectRunner({ contextKey, files, onServerReady }: UseProjec
       setPhase("booting");
       setPhaseDetail("Preparing WebContainer...");
 
-      await runProjectInWebContainer(runFiles, command, {
-        onPhaseChange: (p, detail) => {
-          setPhase(p);
-          setPhaseDetail(detail ?? "");
-        },
-        onOutput: appendConsole,
-        onServerReady: (url, port) => {
-          let isFirst = false;
-          setServers((prev) => {
-            isFirst = prev.length === 0;
-            const filtered = prev.filter((s) => s.port !== port);
-            return [...filtered, { url, port }];
-          });
-          setSelectedPort((prev) => prev ?? port);
-          setPreviewKey((k) => k + 1);
-          onServerReadyRef.current?.({ url, port }, isFirst, apiMetaRef.current.likelyApi);
-        },
-        onExit: () => {},
-      });
+      try {
+        await runProjectInWebContainer(runFiles, command, {
+          onPhaseChange: (p, detail) => {
+            setPhase(p);
+            setPhaseDetail(detail ?? "");
+          },
+          onOutput: appendConsole,
+          onServerReady: (url, port) => {
+            let isFirst = false;
+            setServers((prev) => {
+              isFirst = prev.length === 0;
+              const filtered = prev.filter((s) => s.port !== port);
+              return [...filtered, { url, port }];
+            });
+            setSelectedPort((prev) => prev ?? port);
+            setPreviewKey((k) => k + 1);
+            onServerReadyRef.current?.({ url, port }, isFirst, apiMetaRef.current.likelyApi);
+          },
+          onExit: () => {},
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setPhase("error");
+        setPhaseDetail(message);
+        appendConsole(`\n[WebContainer Error] ${message}\n`);
+      }
     },
     [wcSupport.supported, clearConsole, appendConsole]
   );
