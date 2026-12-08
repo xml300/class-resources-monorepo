@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Copy, Download, DownloadCloud, ExternalLink, FileCode2,
-  FilePlus, Folder, FolderOpen, FolderPlus, GitBranch, Globe, Play, RefreshCw, RotateCcw, Square,
-  Terminal, Trash2, Zap,
+  FilePlus, Folder, FolderOpen, FolderPlus, GitBranch, Globe, Loader2, Play, RefreshCw, RotateCcw,
+  Send, Square, Terminal, Trash2, Zap,
 } from "lucide-react";
 import { inferCodeLanguage, type ResourceFileDTO, type ResourceWithDayDTO } from "@repo/shared";
 import { ApiPreviewPanel } from "./ApiPreviewPanel";
@@ -82,6 +82,8 @@ export function CodeFolderWorkspace({
   const [bottomTab, setBottomTab] = useState<"console" | "preview" | "api">("console");
   const [creatingEntry, setCreatingEntry] = useState<"file" | "folder" | null>(null);
   const [newEntryPath, setNewEntryPath] = useState("");
+  const [commandInput, setCommandInput] = useState("");
+  const [runningCommand, setRunningCommand] = useState(false);
   const [pullingGithub, setPullingGithub] = useState(false);
   const [pullFeedback, setPullFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
 
@@ -257,6 +259,7 @@ export function CodeFolderWorkspace({
       if (runningCommandRef.current) return { exitCode: 1, output: "Another command is already running." };
 
       runningCommandRef.current = true;
+      setRunningCommand(true);
       setBottomTab("console");
       let captured = "";
       try {
@@ -283,6 +286,7 @@ export function CodeFolderWorkspace({
         return { exitCode: 1, output: `${captured}\nError: ${msg}` };
       } finally {
         runningCommandRef.current = false;
+        setRunningCommand(false);
       }
     },
     [runner.wcSupport.supported, runner.appendConsole]
@@ -791,14 +795,44 @@ export function CodeFolderWorkspace({
         </div>
 
         {bottomTab === "console" ? (
-          <div ref={runner.consoleRef} className="h-56 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-zinc-200">
-            {runner.consoleOutput ? (
-              <pre className="whitespace-pre-wrap break-words">{runner.consoleOutput}</pre>
-            ) : (
-              <p className="text-zinc-500">
-                Click <span className="text-emerald-400">Run in Browser</span> to execute this project inside WebContainer. Console output will appear here.
-              </p>
-            )}
+          <div className="flex flex-col">
+            <div ref={runner.consoleRef} className="h-56 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-zinc-200">
+              {runner.consoleOutput ? (
+                <pre className="whitespace-pre-wrap break-words">{runner.consoleOutput}</pre>
+              ) : (
+                <p className="text-zinc-500">
+                  Click <span className="text-emerald-400">Run in Browser</span> or execute a command below (e.g. <code className="text-zinc-400">npm install zod</code>, <code className="text-zinc-400">node index.js</code>).
+                </p>
+              )}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cmd = commandInput.trim();
+                if (!cmd || runningCommand || !runner.wcSupport.supported) return;
+                setCommandInput("");
+                void executeCustomCommand(cmd);
+              }}
+              className="flex items-center gap-2 border-t border-zinc-800/80 bg-[#121318] px-3 py-1.5"
+            >
+              <span className="font-mono text-xs text-emerald-400">$</span>
+              <input
+                type="text"
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                disabled={runningCommand || !runner.wcSupport.supported}
+                placeholder="Run command (e.g. npm install express, node index.js)..."
+                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={runningCommand || !commandInput.trim() || !runner.wcSupport.supported}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-40"
+              >
+                {runningCommand ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                Run
+              </button>
+            </form>
           </div>
         ) : bottomTab === "api" ? (
           <ApiPreviewPanel

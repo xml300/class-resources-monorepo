@@ -177,6 +177,8 @@ export function ProjectWorkspace({
   const [commandInput, setCommandInput] = useState("");
   const [runningCommand, setRunningCommand] = useState(false);
   const [outputTab, setOutputTab] = useState<"console" | "preview" | "api">("console");
+  const [previewPath, setPreviewPath] = useState("/");
+  const [previewPathInput, setPreviewPathInput] = useState("/");
   const [pullingStarter, setPullingStarter] = useState(false);
   const [pullStarterFeedback, setPullStarterFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const hasGithubStarter = isGithubRepoUrl(project.starterRepoUrl);
@@ -199,6 +201,8 @@ export function ProjectWorkspace({
     setWorkspace(readStoredWorkspace(project));
     setExplorerEdit({ kind: "idle" });
     setConfirmReset(false);
+    setPreviewPath("/");
+    setPreviewPathInput("/");
     runner.resetRunnerState();
     if (!hasBrief) {
       setLeftTab("explorer");
@@ -910,29 +914,46 @@ export function ProjectWorkspace({
           )}
         </div>
 
-        <div className="flex h-[240px] flex-col border-t border-zinc-800 bg-[#0d0e12]">
+        <div className={`flex flex-col border-t border-zinc-800 bg-[#0d0e12] ${outputTab === "console" ? "h-[240px]" : "h-[380px]"}`}>
           <div className="flex items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#14151a] px-3 py-1.5">
             <div className="flex items-center gap-1">
               {(
                 [
-                  { id: "console" as const, label: "Console", Icon: Terminal, cls: "text-emerald-400", show: true },
-                  { id: "preview" as const, label: "Preview", Icon: Globe, cls: "text-sky-400", show: runner.servers.length > 0 },
-                  { id: "api" as const, label: "API Explorer", Icon: Webhook, cls: "text-purple-400", show: runner.servers.length > 0 },
+                  { id: "console" as const, label: "Console", Icon: Terminal, cls: "text-emerald-400" },
+                  { id: "preview" as const, label: "Live Preview", Icon: Globe, cls: "text-sky-400", dot: runner.servers.length > 0 },
+                  { id: "api" as const, label: "API Explorer", Icon: Webhook, cls: "text-purple-400", dot: runner.servers.length > 0, apiBadge: runner.apiMeta.likelyApi },
                 ]
-              )
-                .filter((t) => t.show)
-                .map(({ id, label, Icon, cls }) => (
-                  <button key={id} type="button" onClick={() => setOutputTab(id)} className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition ${outputTab === id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}>
-                    <Icon className={`h-3.5 w-3.5 ${cls}`} />{label}
-                  </button>
-                ))}
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setOutputTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition ${outputTab === tab.id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+                >
+                  <tab.Icon className={`h-3.5 w-3.5 ${tab.cls}`} />
+                  {tab.label}
+                  {"apiBadge" in tab && tab.apiBadge && (
+                    <span className="rounded bg-emerald-950/80 px-1.5 py-0.2 text-[10px] text-emerald-300">API</span>
+                  )}
+                  {"dot" in tab && tab.dot && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
+                </button>
+              ))}
             </div>
             <div className="flex items-center gap-2">
               {outputTab === "console" && runner.consoleOutput && (
                 <button type="button" onClick={runner.clearConsole} className="text-[11px] text-zinc-500 transition hover:text-zinc-200">Clear</button>
               )}
-              {outputTab === "preview" && runner.activeServer && (
-                <a href={runner.activeServer.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition hover:text-emerald-300">
+              {runner.activeServer && (
+                <a
+                  href={(() => {
+                    const base = runner.activeServer.url.replace(/\/+$/, "");
+                    const p = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
+                    return p === "/" ? base : `${base}${p}`;
+                  })()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition hover:text-emerald-300"
+                >
                   <ExternalLink className="h-3 w-3" />New Tab
                 </a>
               )}
@@ -975,12 +996,84 @@ export function ProjectWorkspace({
             </div>
           )}
 
-          {outputTab === "preview" && runner.activeServer && (
-            <iframe title="Project Preview" src={runner.activeServer.url} className="h-full w-full flex-1 bg-white" />
+          {outputTab === "preview" && (
+            runner.activeServer ? (() => {
+              const base = runner.activeServer.url.replace(/\/+$/, "");
+              const normPath = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
+              const fullPreviewUrl = normPath === "/" ? base : `${base}${normPath}`;
+              return (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const norm = previewPathInput.trim()
+                        ? previewPathInput.trim().startsWith("/")
+                          ? previewPathInput.trim()
+                          : `/${previewPathInput.trim()}`
+                        : "/";
+                      setPreviewPath(norm);
+                      setPreviewPathInput(norm);
+                      runner.bumpPreviewKey();
+                    }}
+                    className="flex flex-wrap items-center gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3 py-1.5"
+                  >
+                    {runner.servers.length > 1 ? (
+                      <select
+                        aria-label="Preview server port"
+                        value={runner.activeServer.port}
+                        onChange={(e) => {
+                          runner.setSelectedPort(Number(e.target.value));
+                          runner.bumpPreviewKey();
+                        }}
+                        className="rounded bg-emerald-950/70 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300 focus:outline-none"
+                      >
+                        {runner.servers.map((s) => (
+                          <option key={s.port} value={s.port} className="bg-zinc-900 text-zinc-100">:{s.port}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="rounded bg-emerald-950/70 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">:{runner.activeServer.port}</span>
+                    )}
+                    <div className="flex min-w-[160px] flex-1 items-center rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px]">
+                      <span className="hidden truncate text-zinc-500 sm:inline">{base}</span>
+                      <input
+                        type="text"
+                        value={previewPathInput}
+                        onChange={(e) => setPreviewPathInput(e.target.value)}
+                        aria-label="Preview path"
+                        placeholder="/"
+                        className="min-w-[80px] flex-1 bg-transparent text-zinc-200 focus:outline-none"
+                      />
+                    </div>
+                    <button type="submit" className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-zinc-200 hover:border-emerald-700 hover:text-emerald-300">
+                      Go
+                    </button>
+                    <button type="button" onClick={runner.bumpPreviewKey} title="Reload preview" className="rounded-md border border-zinc-700 bg-zinc-900 p-1 text-zinc-300 hover:border-emerald-700 hover:text-emerald-300">
+                      <RefreshCw className="h-3 w-3" />
+                    </button>
+                  </form>
+                  <iframe
+                    key={`${fullPreviewUrl}-${runner.previewKey}`}
+                    title="Project Preview"
+                    src={fullPreviewUrl}
+                    className="h-full w-full flex-1 bg-white"
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+                  />
+                </div>
+              );
+            })() : (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-6 text-center text-xs text-zinc-500">
+                <Globe className="mb-2 h-6 w-6 text-zinc-600" />
+                <p>No live server running yet.</p>
+                <p className="mt-1 text-zinc-600">
+                  Click <span className="text-emerald-400">Run</span> above to start a web server (e.g. <code className="text-zinc-400">npm start</code>, <code className="text-zinc-400">static</code>, or an Express app) to preview it here.
+                </p>
+              </div>
+            )
           )}
 
-          {outputTab === "api" && runner.servers.length > 0 && (
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {outputTab === "api" && (
+            <div className="min-h-0 flex-1 overflow-y-auto">
               <ApiPreviewPanel
                 servers={runner.servers}
                 selectedPort={runner.selectedPort}
